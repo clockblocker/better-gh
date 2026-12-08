@@ -59,9 +59,11 @@ beforeAll(() => {
                     nodes: [
                       {
                         id: "I_1",
+                        databaseId: 1,
                         number: 1,
                         title: "Unrelated ticket",
                         state: "OPEN",
+                        stateReason: null,
                         url: "https://github.com/clockblocker/refl-cpp-workbench/issues/1",
                         author: { login: "clockblocker" },
                         body: "No marker here",
@@ -69,7 +71,12 @@ beforeAll(() => {
                         assignees: { nodes: [] },
                         createdAt: "2026-12-01T00:00:00Z",
                         updatedAt: "2026-12-07T00:00:00Z",
-                        comments: { totalCount: 0 }
+                        closedAt: null,
+                        comments: { totalCount: 0 },
+                        parent: null,
+                        subIssuesSummary: { total: 0, completed: 0, percentCompleted: 0 },
+                        blockedBy: { nodes: [] },
+                        blocking: { nodes: [] }
                       }
                     ]
                   }
@@ -86,9 +93,11 @@ beforeAll(() => {
                   nodes: [
                     {
                       id: "I_105",
+                      databaseId: 105,
                       number: 105,
                       title: "Sqlgen bench tracker",
                       state: "OPEN",
+                      stateReason: null,
                       url: "https://github.com/clockblocker/refl-cpp-workbench/issues/105",
                       author: { login: "clockblocker" },
                       body: "<!-- tracked-bench-consumer: sqlgen -->\nTracking table",
@@ -96,7 +105,12 @@ beforeAll(() => {
                       assignees: { nodes: [] },
                       createdAt: "2026-12-01T00:00:00Z",
                       updatedAt: "2026-12-07T00:00:00Z",
-                      comments: { totalCount: 0 }
+                      closedAt: null,
+                      comments: { totalCount: 0 },
+                      parent: null,
+                      subIssuesSummary: { total: 0, completed: 0, percentCompleted: 0 },
+                      blockedBy: { nodes: [] },
+                      blocking: { nodes: [] }
                     }
                   ]
                 }
@@ -169,6 +183,7 @@ beforeAll(() => {
                 number: 36,
                 title: "Tracking issue #36",
                 state: "OPEN",
+                stateReason: null,
                 url: "https://github.com/clockblocker/refl-cpp-workbench/issues/36",
                 author: { login: "clockblocker" },
                 body: currentIssue36Body,
@@ -176,16 +191,21 @@ beforeAll(() => {
                 assignees: { nodes: [] },
                 createdAt: "2026-12-01T00:00:00Z",
                 updatedAt: "2026-12-07T00:00:00Z",
-                comments: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] }
+                closedAt: null,
+                comments: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+                parent: null,
+                subIssuesSummary: { total: 0, completed: 0, percentCompleted: 0 },
+                blockedBy: { nodes: [] },
+                blocking: { nodes: [] }
               }
             } else if (num === 209) {
               r0[alias] = {
                 __typename: "PullRequest",
                 id: "PR_209",
-                databaseId: 2090,
+                fullDatabaseId: "2090",
                 number: 209,
                 title: "Mega PR #209",
-                state: "OPEN",
+                prState: "OPEN",
                 isDraft: false,
                 url: "https://github.com/clockblocker/reflect-cpp/pull/209",
                 author: { login: "clockblocker" },
@@ -194,8 +214,15 @@ beforeAll(() => {
                 assignees: { nodes: [] },
                 headRefName: "upstream-queue",
                 baseRefName: "main",
+                mergeable: "MERGEABLE",
+                mergeStateStatus: "CLEAN",
+                reviewDecision: null,
+                additions: 10,
+                deletions: 2,
+                changedFiles: 1,
                 createdAt: "2026-12-01T00:00:00Z",
                 updatedAt: "2026-12-07T00:00:00Z",
+                mergedAt: null,
                 comments: {
                   totalCount: 1,
                   pageInfo: { hasNextPage: false, endCursor: null },

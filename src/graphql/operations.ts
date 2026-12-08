@@ -1,82 +1,139 @@
 /**
- * Canonical GraphQL fragments, operations, and batch query builders for bgh.
+ * Canonical GraphQL fragments, operations, and query composition helpers for bgh.
  *
  * Pure string definitions with zero runtime dependencies.
  * Validated against `schema/github.docs.graphql` in tests and consumed by
  * `scripts/codegen-effect-schema.ts` to emit operation-scoped Effect v4 Schemas.
  */
 
-export const GITHUB_FRAGMENTS = /* GraphQL */ `
-  fragment RateLimitFields on RateLimit {
-    remaining
-    cost
-    resetAt
-  }
+export const GITHUB_FRAGMENT_MAP = {
+  RateLimitFields: /* GraphQL */ `
+    fragment RateLimitFields on RateLimit {
+      remaining
+      cost
+      resetAt
+    }
+  `,
 
-  fragment PageInfoFields on PageInfo {
-    hasNextPage
-    endCursor
-  }
-
-  fragment CommentNodeFields on IssueComment {
-    id
-    author {
+  UserRefFields: /* GraphQL */ `
+    fragment UserRefFields on User {
+      id
       login
     }
-    body
-    createdAt
-    updatedAt
-    url
-  }
+  `,
 
-  fragment LinkedIssueFields on Issue {
-    number
-    title
-    state
-    url
-    repository {
-      nameWithOwner
+  PageInfoFields: /* GraphQL */ `
+    fragment PageInfoFields on PageInfo {
+      hasNextPage
+      endCursor
     }
-  }
+  `,
 
-  fragment CheckRunLiteFields on CheckRun {
-    __typename
-    name
-    status
-    conclusion
-    detailsUrl
-  }
+  SyncCommentNodeFields: /* GraphQL */ `
+    fragment SyncCommentNodeFields on IssueComment {
+      id
+      body
+      url
+    }
+  `,
 
-  fragment CheckRunDetailedFields on CheckRun {
-    __typename
-    name
-    status
-    conclusion
-    detailsUrl
-    startedAt
-    completedAt
-    checkSuite {
-      workflowRun {
-        event
-        runNumber
-        workflow {
-          name
+  CommentNodeFields: /* GraphQL */ `
+    fragment CommentNodeFields on IssueComment {
+      id
+      author {
+        login
+      }
+      body
+      createdAt
+      updatedAt
+      url
+    }
+  `,
+
+  LinkedIssueFields: /* GraphQL */ `
+    fragment LinkedIssueFields on Issue {
+      number
+      title
+      state
+      url
+      repository {
+        nameWithOwner
+      }
+    }
+  `,
+
+  RequestedReviewerFields: /* GraphQL */ `
+    fragment RequestedReviewerFields on RequestedReviewer {
+      __typename
+      ... on User {
+        login
+      }
+      ... on Team {
+        name
+      }
+    }
+  `,
+
+  CheckRunLiteFields: /* GraphQL */ `
+    fragment CheckRunLiteFields on CheckRun {
+      __typename
+      name
+      status
+      conclusion
+      detailsUrl
+    }
+  `,
+
+  CheckRunDetailedFields: /* GraphQL */ `
+    fragment CheckRunDetailedFields on CheckRun {
+      __typename
+      name
+      status
+      conclusion
+      detailsUrl
+      startedAt
+      completedAt
+      checkSuite {
+        workflowRun {
+          event
+          runNumber
+          workflow {
+            name
+          }
         }
       }
     }
-  }
+  `,
 
-  fragment StatusContextFields on StatusContext {
-    __typename
-    context
-    state
-    description
-    targetUrl
-  }
+  StatusContextFields: /* GraphQL */ `
+    fragment StatusContextFields on StatusContext {
+      __typename
+      context
+      state
+      description
+      targetUrl
+    }
+  `,
 
-  fragment StatusCheckRollupSummaryFields on StatusCheckRollup {
-    state
-    contexts {
+  StatusCheckRollupSummaryFields: /* GraphQL */ `
+    fragment StatusCheckRollupSummaryFields on StatusCheckRollup {
+      state
+      contexts {
+        totalCount
+        checkRunCountsByState {
+          state
+          count
+        }
+        statusContextCountsByState {
+          state
+          count
+        }
+      }
+    }
+  `,
+
+  StatusCheckRollupContextsLiteFields: /* GraphQL */ `
+    fragment StatusCheckRollupContextsLiteFields on StatusCheckRollupContextConnection {
       totalCount
       checkRunCountsByState {
         state
@@ -86,291 +143,324 @@ export const GITHUB_FRAGMENTS = /* GraphQL */ `
         state
         count
       }
+      pageInfo {
+        ...PageInfoFields
+      }
+      nodes {
+        __typename
+        ...CheckRunLiteFields
+        ...StatusContextFields
+      }
     }
-  }
+  `,
 
-  fragment ReviewThreadFields on PullRequestReviewThread {
-    id
-    isResolved
-    isOutdated
-    path
-    line
-    originalLine
-    comments(first: 10) {
-      nodes {
-        author {
-          login
-        }
-        body
-        createdAt
-        url
-      }
-    }
-  }
-
-  fragment IssueCoreFields on Issue {
-    id
-    databaseId
-    number
-    title
-    state
-    stateReason
-    url
-    author {
-      login
-    }
-    body @include(if: $includeBody)
-    labels(first: 20) {
-      nodes {
-        name
-      }
-    }
-    assignees(first: 10) {
-      nodes {
-        login
-      }
-    }
-    createdAt
-    updatedAt
-    closedAt
-    comments(last: 100) @include(if: $includeComments) {
+  StatusCheckRollupContextsDetailedFields: /* GraphQL */ `
+    fragment StatusCheckRollupContextsDetailedFields on StatusCheckRollupContextConnection {
       totalCount
+      checkRunCountsByState {
+        state
+        count
+      }
+      statusContextCountsByState {
+        state
+        count
+      }
+      pageInfo {
+        ...PageInfoFields
+      }
       nodes {
-        ...CommentNodeFields
+        __typename
+        ...CheckRunDetailedFields
+        ...StatusContextFields
       }
     }
-    parent {
+  `,
+
+  ReviewThreadFields: /* GraphQL */ `
+    fragment ReviewThreadFields on PullRequestReviewThread {
+      id
+      isResolved
+      isOutdated
+      path
+      line
+      originalLine
+      comments(first: 10) {
+        nodes {
+          author {
+            login
+          }
+          body
+          createdAt
+          url
+        }
+      }
+    }
+  `,
+
+  IssueCoreFields: /* GraphQL */ `
+    fragment IssueCoreFields on Issue {
+      id
+      databaseId
       number
       title
       state
+      stateReason
       url
-    }
-    subIssuesSummary {
-      total
-      completed
-      percentCompleted
-    }
-    blockedBy(first: 25) {
-      nodes {
-        ...LinkedIssueFields
-      }
-    }
-    blocking(first: 25) {
-      nodes {
-        ...LinkedIssueFields
-      }
-    }
-  }
-
-  fragment PRListBaseFields on PullRequest {
-    id
-    databaseId
-    number
-    title
-    isDraft
-    url
-    author {
-      login
-    }
-    body @include(if: $includeBody)
-    labels(first: 20) {
-      nodes {
-        name
-      }
-    }
-    assignees(first: 10) {
-      nodes {
+      author {
         login
       }
-    }
-    headRefName
-    baseRefName
-    mergeable
-    mergeStateStatus
-    reviewDecision
-    additions
-    deletions
-    changedFiles
-    createdAt
-    updatedAt
-    mergedAt
-    comments {
-      totalCount
-    }
-    reviews {
-      totalCount
-    }
-    reviewThreads(first: 20) {
-      totalCount
-      nodes {
-        isResolved
-      }
-    }
-    reviewRequests(first: 10) {
-      totalCount
-      nodes {
-        requestedReviewer {
-          __typename
-          ... on User {
-            login
-          }
-          ... on Team {
-            name
-          }
+      body @include(if: $includeBody)
+      labels(first: 20) {
+        nodes {
+          name
         }
       }
-    }
-    commits(last: 1) {
-      nodes {
-        commit {
-          oid
-          statusCheckRollup {
-            ...StatusCheckRollupSummaryFields
-          }
-        }
-      }
-    }
-  }
-
-  fragment PRListFields on PullRequest {
-    ...PRListBaseFields
-    state
-  }
-
-  fragment PRCoreBaseFields on PullRequest {
-    id
-    databaseId
-    number
-    title
-    isDraft
-    url
-    author {
-      login
-    }
-    body @include(if: $includeBody)
-    labels(first: 20) {
-      nodes {
-        name
-      }
-    }
-    assignees(first: 10) {
-      nodes {
-        login
-      }
-    }
-    headRefName
-    baseRefName
-    mergeable
-    mergeStateStatus
-    reviewDecision
-    additions
-    deletions
-    changedFiles
-    createdAt
-    updatedAt
-    mergedAt
-    comments(last: 100) @include(if: $includeComments) {
-      totalCount
-      nodes {
-        ...CommentNodeFields
-      }
-    }
-    reviews(last: 20) {
-      totalCount
-      nodes {
-        author {
+      assignees(first: 10) {
+        nodes {
           login
         }
+      }
+      createdAt
+      updatedAt
+      closedAt
+      comments(last: 100) @include(if: $includeComments) {
+        totalCount
+        nodes @include(if: $includeComments) {
+          ...CommentNodeFields
+        }
+      }
+      parent {
+        number
+        title
         state
-        body
-        submittedAt
+        url
+      }
+      subIssuesSummary {
+        total
+        completed
+        percentCompleted
+      }
+      blockedBy(first: 25) {
+        nodes {
+          ...LinkedIssueFields
+        }
+      }
+      blocking(first: 25) {
+        nodes {
+          ...LinkedIssueFields
+        }
       }
     }
-    reviewRequests(first: 10) {
-      totalCount
+  `,
+
+  SubIssuesConnectionFields: /* GraphQL */ `
+    fragment SubIssuesConnectionFields on IssueConnection {
+      pageInfo {
+        ...PageInfoFields
+      }
       nodes {
-        requestedReviewer {
-          __typename
-          ... on User {
-            login
+        ...IssueCoreFields
+      }
+    }
+  `,
+
+  PRListBaseFields: /* GraphQL */ `
+    fragment PRListBaseFields on PullRequest {
+      id
+      fullDatabaseId
+      number
+      title
+      isDraft
+      url
+      author {
+        login
+      }
+      body @include(if: $includeBody)
+      labels(first: 20) {
+        nodes {
+          name
+        }
+      }
+      assignees(first: 10) {
+        nodes {
+          login
+        }
+      }
+      headRefName
+      baseRefName
+      mergeable
+      mergeStateStatus
+      reviewDecision
+      additions
+      deletions
+      changedFiles
+      createdAt
+      updatedAt
+      mergedAt
+      comments {
+        totalCount
+      }
+      reviews {
+        totalCount
+      }
+      reviewThreads(first: 20) {
+        totalCount
+        nodes {
+          isResolved
+        }
+      }
+      reviewRequests(first: 10) {
+        totalCount
+        nodes {
+          requestedReviewer {
+            ...RequestedReviewerFields
           }
-          ... on Team {
-            name
+        }
+      }
+      commits(last: 1) {
+        nodes {
+          commit {
+            oid
+            statusCheckRollup {
+              ...StatusCheckRollupSummaryFields
+            }
           }
         }
       }
     }
-    reviewThreads(first: 50) {
-      totalCount
-      nodes {
-        ...ReviewThreadFields
-      }
+  `,
+
+  PRListFields: /* GraphQL */ `
+    fragment PRListFields on PullRequest {
+      ...PRListBaseFields
+      state
     }
-    closingIssuesReferences(first: 15) {
-      nodes {
-        ...LinkedIssueFields
+  `,
+
+  PRCoreBaseFields: /* GraphQL */ `
+    fragment PRCoreBaseFields on PullRequest {
+      id
+      fullDatabaseId
+      number
+      title
+      isDraft
+      url
+      author {
+        login
       }
-    }
-    commits(last: 1) {
-      nodes {
-        commit {
-          oid
-          statusCheckRollup {
-            state
-            contexts(first: 100) {
-              totalCount
-              checkRunCountsByState {
-                state
-                count
-              }
-              statusContextCountsByState {
-                state
-                count
-              }
-              pageInfo {
-                ...PageInfoFields
-              }
-              nodes {
-                __typename
-                ...CheckRunLiteFields
-                ...StatusContextFields
+      body @include(if: $includeBody)
+      labels(first: 20) {
+        nodes {
+          name
+        }
+      }
+      assignees(first: 10) {
+        nodes {
+          login
+        }
+      }
+      headRefName
+      baseRefName
+      mergeable
+      mergeStateStatus
+      reviewDecision
+      additions
+      deletions
+      changedFiles
+      createdAt
+      updatedAt
+      mergedAt
+      comments(last: 100) @include(if: $includeComments) {
+        totalCount
+        nodes @include(if: $includeComments) {
+          ...CommentNodeFields
+        }
+      }
+      reviews(last: 20) {
+        totalCount
+        nodes {
+          author {
+            login
+          }
+          state
+          body
+          submittedAt
+        }
+      }
+      reviewRequests(first: 10) {
+        totalCount
+        nodes {
+          requestedReviewer {
+            ...RequestedReviewerFields
+          }
+        }
+      }
+      reviewThreads(first: 50) {
+        totalCount
+        nodes {
+          ...ReviewThreadFields
+        }
+      }
+      closingIssuesReferences(first: 15) {
+        nodes {
+          ...LinkedIssueFields
+        }
+      }
+      commits(last: 1) {
+        nodes {
+          commit {
+            oid
+            statusCheckRollup {
+              state
+              contexts(first: 100) {
+                ...StatusCheckRollupContextsLiteFields
               }
             }
           }
         }
       }
     }
-  }
+  `,
 
-  fragment PRCoreFields on PullRequest {
-    ...PRCoreBaseFields
-    state
-  }
-
-  fragment PRFileNodeFields on PullRequestChangedFile {
-    path
-    additions
-    deletions
-    changeType
-  }
-
-  fragment PRCommitNodeFields on Commit {
-    oid
-    abbreviatedOid
-    message
-    authoredDate
-    committedDate
-    author {
-      name
-      user {
-        login
-      }
-    }
-    statusCheckRollup {
+  PRCoreFields: /* GraphQL */ `
+    fragment PRCoreFields on PullRequest {
+      ...PRCoreBaseFields
       state
     }
-  }
-`
+  `,
+
+  PRFileNodeFields: /* GraphQL */ `
+    fragment PRFileNodeFields on PullRequestChangedFile {
+      path
+      additions
+      deletions
+      changeType
+    }
+  `,
+
+  PRCommitNodeFields: /* GraphQL */ `
+    fragment PRCommitNodeFields on Commit {
+      oid
+      abbreviatedOid
+      message
+      authoredDate
+      committedDate
+      author {
+        name
+        user {
+          login
+        }
+      }
+      statusCheckRollup {
+        state
+      }
+    }
+  `
+} as const
+
+export type GitHubFragmentName = keyof typeof GITHUB_FRAGMENT_MAP
+
+export const GITHUB_FRAGMENTS: string = Object.values(GITHUB_FRAGMENT_MAP).join("\n")
 
 export const GITHUB_OPERATIONS = {
   GetViewer: /* GraphQL */ `
@@ -381,6 +471,21 @@ export const GITHUB_OPERATIONS = {
       }
       rateLimit {
         ...RateLimitFields
+      }
+    }
+  `,
+
+  GetAuthStatus: /* GraphQL */ `
+    query GetAuthStatus {
+      viewer {
+        id
+        login
+      }
+      rateLimit {
+        remaining
+        limit
+        cost
+        resetAt
       }
     }
   `,
@@ -418,12 +523,7 @@ export const GITHUB_OPERATIONS = {
         issue(number: $num) {
           ...IssueCoreFields
           subIssues(first: 50) {
-            pageInfo {
-              ...PageInfoFields
-            }
-            nodes {
-              ...IssueCoreFields
-            }
+            ...SubIssuesConnectionFields
           }
         }
       }
@@ -445,12 +545,7 @@ export const GITHUB_OPERATIONS = {
       repository(owner: $owner, name: $name) {
         issue(number: $num) {
           subIssues(first: 50, after: $after) {
-            pageInfo {
-              ...PageInfoFields
-            }
-            nodes {
-              ...IssueCoreFields
-            }
+            ...SubIssuesConnectionFields
           }
         }
       }
@@ -465,6 +560,7 @@ export const GITHUB_OPERATIONS = {
       $owner: String!
       $name: String!
       $first: Int!
+      $after: String
       $states: [IssueState!]
       $labels: [String!]
       $filterBy: IssueFilters
@@ -472,13 +568,10 @@ export const GITHUB_OPERATIONS = {
       $includeComments: Boolean!
     ) {
       repository(owner: $owner, name: $name) {
-        issues(
-          first: $first
-          states: $states
-          labels: $labels
-          filterBy: $filterBy
-          orderBy: { field: UPDATED_AT, direction: DESC }
-        ) {
+        issues(first: $first, after: $after, states: $states, labels: $labels, filterBy: $filterBy, orderBy: { field: UPDATED_AT, direction: DESC }) {
+          pageInfo {
+            ...PageInfoFields
+          }
           nodes {
             ...IssueCoreFields
           }
@@ -503,20 +596,37 @@ export const GITHUB_OPERATIONS = {
       $includeBody: Boolean!
     ) {
       repository(owner: $owner, name: $name) {
-        pullRequests(
-          first: $first
-          after: $after
-          states: $states
-          baseRefName: $baseRefName
-          headRefName: $headRefName
-          labels: $labels
-          orderBy: { field: UPDATED_AT, direction: DESC }
-        ) {
+        pullRequests(first: $first, after: $after, states: $states, baseRefName: $baseRefName, headRefName: $headRefName, labels: $labels, orderBy: { field: UPDATED_AT, direction: DESC }) {
           totalCount
           pageInfo {
             ...PageInfoFields
           }
           nodes {
+            ...PRListFields
+          }
+        }
+      }
+      rateLimit {
+        ...RateLimitFields
+      }
+    }
+  `,
+
+  SearchPullRequests: /* GraphQL */ `
+    query SearchPullRequests(
+      $q: String!
+      $first: Int!
+      $after: String
+      $includeBody: Boolean!
+    ) {
+      search(query: $q, type: ISSUE, first: $first, after: $after) {
+        issueCount
+        pageInfo {
+          ...PageInfoFields
+        }
+        nodes {
+          __typename
+          ... on PullRequest {
             ...PRListFields
           }
         }
@@ -544,6 +654,88 @@ export const GITHUB_OPERATIONS = {
           ... on PullRequest {
             ...PRCoreBaseFields
             prState: state
+          }
+        }
+      }
+      rateLimit {
+        ...RateLimitFields
+      }
+    }
+  `,
+
+  GetSyncTarget: /* GraphQL */ `
+    query GetSyncTarget(
+      $owner: String!
+      $name: String!
+      $num: Int!
+      $needBody: Boolean!
+      $needComments: Boolean!
+    ) {
+      repository(owner: $owner, name: $name) {
+        issueOrPullRequest(number: $num) {
+          __typename
+          ... on Issue {
+            id
+            number
+            url
+            body @include(if: $needBody)
+            comments(first: 100) @include(if: $needComments) {
+              totalCount
+              pageInfo {
+                ...PageInfoFields
+              }
+              nodes {
+                ...SyncCommentNodeFields
+              }
+            }
+          }
+          ... on PullRequest {
+            id
+            number
+            url
+            body @include(if: $needBody)
+            comments(first: 100) @include(if: $needComments) {
+              totalCount
+              pageInfo {
+                ...PageInfoFields
+              }
+              nodes {
+                ...SyncCommentNodeFields
+              }
+            }
+          }
+        }
+      }
+      rateLimit {
+        ...RateLimitFields
+      }
+    }
+  `,
+
+  FetchSyncCommentsTail: /* GraphQL */ `
+    query FetchSyncCommentsTail($owner: String!, $name: String!, $num: Int!, $after: String!) {
+      repository(owner: $owner, name: $name) {
+        issueOrPullRequest(number: $num) {
+          __typename
+          ... on Issue {
+            comments(first: 100, after: $after) {
+              pageInfo {
+                ...PageInfoFields
+              }
+              nodes {
+                ...SyncCommentNodeFields
+              }
+            }
+          }
+          ... on PullRequest {
+            comments(first: 100, after: $after) {
+              pageInfo {
+                ...PageInfoFields
+              }
+              nodes {
+                ...SyncCommentNodeFields
+              }
+            }
           }
         }
       }
@@ -648,23 +840,7 @@ export const GITHUB_OPERATIONS = {
                 statusCheckRollup {
                   state
                   contexts(first: 100, after: $after) {
-                    totalCount
-                    checkRunCountsByState {
-                      state
-                      count
-                    }
-                    statusContextCountsByState {
-                      state
-                      count
-                    }
-                    pageInfo {
-                      ...PageInfoFields
-                    }
-                    nodes {
-                      __typename
-                      ...CheckRunDetailedFields
-                      ...StatusContextFields
-                    }
+                    ...StatusCheckRollupContextsDetailedFields
                   }
                 }
               }
@@ -689,23 +865,7 @@ export const GITHUB_OPERATIONS = {
               statusCheckRollup {
                 state
                 contexts(first: 100, after: $after) {
-                  totalCount
-                  checkRunCountsByState {
-                    state
-                    count
-                  }
-                  statusContextCountsByState {
-                    state
-                    count
-                  }
-                  pageInfo {
-                    ...PageInfoFields
-                  }
-                  nodes {
-                    __typename
-                    ...CheckRunDetailedFields
-                    ...StatusContextFields
-                  }
+                  ...StatusCheckRollupContextsDetailedFields
                 }
               }
             }
@@ -1017,6 +1177,35 @@ export const GITHUB_OPERATIONS = {
 } as const
 
 export type GitHubOperationName = keyof typeof GITHUB_OPERATIONS
+
+const FRAGMENT_SPREAD_RE = /\.\.\.\s*([A-Za-z_][A-Za-z0-9_]*)/g
+
+const collectFragmentNames = (source: string, out: Set<GitHubFragmentName>): void => {
+  for (const match of source.matchAll(FRAGMENT_SPREAD_RE)) {
+    const name = match[1]
+    if (!name || name === "on") continue
+    if (name in GITHUB_FRAGMENT_MAP) {
+      const fragName = name as GitHubFragmentName
+      if (!out.has(fragName)) {
+        out.add(fragName)
+        collectFragmentNames(GITHUB_FRAGMENT_MAP[fragName], out)
+      }
+    }
+  }
+}
+
+/**
+ * Composes an operation with ONLY the fragments it transitively spreads.
+ * Pure string helper with zero `graphql` runtime dependency.
+ */
+export const composeOperation = (name: GitHubOperationName): string => {
+  const op = GITHUB_OPERATIONS[name]
+  const needed = new Set<GitHubFragmentName>()
+  collectFragmentNames(op, needed)
+  if (needed.size === 0) return op
+  const frags = [...needed].map((f) => GITHUB_FRAGMENT_MAP[f]).join("\n")
+  return `${op}\n${frags}`
+}
 
 /**
  * Input types referenced by bgh's mutations that should also receive

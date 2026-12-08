@@ -4,17 +4,82 @@
  * Do not edit by hand — regenerate with `bun run schema:codegen`.
  *
  * Source schema : 1872 GitHub GraphQL types
- * Generated     : 19 open enums, 16 fragments, 35 operations, 31 mutation inputs
+ * Generated     : 19 open enums, 22 fragments, 39 operations, 31 mutation inputs
  * Runtime deps  : effect only (zero graphql dependency in compiled binary)
  *
- * Deprecated fields currently referenced (3):
- *   - ListPullRequests: PullRequest.databaseId (`databaseId` will be removed because it does not support 64-bit signed integer identifiers. Use `fullDatabaseId` instead. Removal on 2024-07-01 UTC.)
- *   - GetItem: PullRequest.databaseId (`databaseId` will be removed because it does not support 64-bit signed integer identifiers. Use `fullDatabaseId` instead. Removal on 2024-07-01 UTC.)
- *   - SearchItems: PullRequest.databaseId (`databaseId` will be removed because it does not support 64-bit signed integer identifiers. Use `fullDatabaseId` instead. Removal on 2024-07-01 UTC.)
+ * Deprecated fields referenced: 0
  */
 import { Schema, SchemaGetter } from "effect"
 
-const unknownTypenameMember = (known: ReadonlyArray<string>) =>
+// Thin statically-checked combinator wrappers that verify every field & union
+// branch against its nominal TypeScript interface without expanding Effect's
+// deep internal Struct/Union AST types at every call site.
+interface DecoderLike<out T> {
+  readonly ast: Schema.Top["ast"]
+  readonly Type: T
+}
+interface CodecLike<out T, out E = T> extends DecoderLike<T> {
+  readonly Encoded: E
+}
+interface OptionalDecoderLike<out T> extends DecoderLike<T> {
+  readonly "~type.optionality": "optional"
+}
+interface OptionalCodecLike<out T, out E = T> extends CodecLike<T, E> {
+  readonly "~type.optionality": "optional"
+  readonly "~encoded.optionality": "optional"
+}
+type DecoderFields<T> = {
+  readonly [K in keyof T]-?: undefined extends T[K]
+    ? OptionalDecoderLike<T[K]>
+    : DecoderLike<T[K]>
+}
+type CodecFields<T> = {
+  readonly [K in keyof T]-?: undefined extends T[K]
+    ? OptionalCodecLike<T[K]>
+    : CodecLike<T[K]>
+}
+
+const str: CodecLike<string> = Schema.String
+const int: CodecLike<number> = Schema.Int
+const num: CodecLike<number> = Schema.Number
+const bool: CodecLike<boolean> = Schema.Boolean
+const lit = <const L extends string>(value: L): CodecLike<L> => Schema.Literal(value)
+const lits = <const L extends ReadonlyArray<string>>(values: L): CodecLike<L[number]> =>
+  Schema.Literals(values)
+const nullable = <T>(s: DecoderLike<T>): DecoderLike<T | null> =>
+  Schema.NullOr(s as unknown as Schema.Decoder<T>)
+const nullableCodec = <T>(s: CodecLike<T>): CodecLike<T | null> =>
+  Schema.NullOr(s as unknown as Schema.Codec<T>)
+const list = <T>(s: DecoderLike<T>): DecoderLike<ReadonlyArray<T>> =>
+  Schema.Array(s as unknown as Schema.Decoder<T>)
+const listCodec = <T>(s: CodecLike<T>): CodecLike<ReadonlyArray<T>> =>
+  Schema.Array(s as unknown as Schema.Codec<T>)
+const opt = <T>(s: DecoderLike<T>): OptionalDecoderLike<T | undefined> =>
+  Schema.optional(s as unknown as Schema.Decoder<T>)
+const optCodec = <T>(s: CodecLike<T>): OptionalCodecLike<T | undefined> =>
+  Schema.optional(s as unknown as Schema.Codec<T>)
+const struct = <T>(fields: DecoderFields<T>): Schema.Decoder<T> =>
+  Schema.Struct(fields as unknown as Schema.Struct.Fields) as unknown as Schema.Decoder<T>
+const codecStruct = <T>(fields: CodecFields<T>): Schema.Codec<T> =>
+  Schema.Struct(fields as unknown as Schema.Struct.Fields) as unknown as Schema.Codec<T>
+const unionOf =
+  <T>() =>
+  <const M extends ReadonlyArray<DecoderLike<T>>>(
+    members: M & ([T] extends [M[number]["Type"]] ? unknown : never)
+  ): Schema.Decoder<T> =>
+    Schema.Union(members as unknown as ReadonlyArray<Schema.Top>) as unknown as Schema.Decoder<T>
+const openEnum = <const L extends ReadonlyArray<string>>(
+  values: L
+): Schema.Codec<L[number] | (string & {})> =>
+  Schema.Union([Schema.Literals(values), Schema.StringForLiteralAutocomplete])
+
+/** Forward-compatible fallback branch for future GraphQL concrete union/interface members. */
+export interface UnknownTypename {
+  readonly __typename: "__Unknown"
+  readonly rawTypename: string
+}
+
+const unknownTypenameMember = (known: ReadonlyArray<string>): Schema.Decoder<UnknownTypename> =>
   Schema.Struct({
     __typename: Schema.String.pipe(
       Schema.check(
@@ -45,1111 +110,1873 @@ const unknownTypenameMember = (known: ReadonlyArray<string>) =>
 // 1. GitHub GraphQL Scalars
 // ============================================================================
 
-export const GitHubDateTime = Schema.String
-export const GitHubID = Schema.String
-export const GitHubURI = Schema.String
-export const GitObjectID = Schema.String
+export type GitHubBigInt = number | string
+export const GitHubBigInt: Schema.Codec<GitHubBigInt> = Schema.Union([Schema.Int, Schema.String])
+export type GitHubDateTime = string
+export const GitHubDateTime: Schema.Codec<GitHubDateTime> = Schema.String
+export type GitHubID = string
+export const GitHubID: Schema.Codec<GitHubID> = Schema.String
+export type GitHubURI = string
+export const GitHubURI: Schema.Codec<GitHubURI> = Schema.String
+export type GitObjectID = string
+export const GitObjectID: Schema.Codec<GitObjectID> = Schema.String
 
 // ============================================================================
 // 2. Forward-Compatible GitHub Enums
 // ============================================================================
 
 /** Open GraphQL enum `CheckConclusionState` (autocompletes known values, tolerates future GitHub additions). */
-export const CheckConclusionStateSchema = Schema.Union([
-  Schema.Literals([
-    "ACTION_REQUIRED",
-    "CANCELLED",
-    "FAILURE",
-    "NEUTRAL",
-    "SKIPPED",
-    "STALE",
-    "STARTUP_FAILURE",
-    "SUCCESS",
-    "TIMED_OUT"
-  ]),
-  Schema.StringForLiteralAutocomplete
+export type CheckConclusionState =
+  | "ACTION_REQUIRED"
+  | "CANCELLED"
+  | "FAILURE"
+  | "NEUTRAL"
+  | "SKIPPED"
+  | "STALE"
+  | "STARTUP_FAILURE"
+  | "SUCCESS"
+  | "TIMED_OUT"
+  | (string & {})
+export const CheckConclusionStateSchema: Schema.Codec<CheckConclusionState> = openEnum([
+  "ACTION_REQUIRED",
+  "CANCELLED",
+  "FAILURE",
+  "NEUTRAL",
+  "SKIPPED",
+  "STALE",
+  "STARTUP_FAILURE",
+  "SUCCESS",
+  "TIMED_OUT"
 ])
-export type CheckConclusionState = typeof CheckConclusionStateSchema.Type
 
 /** Open GraphQL enum `CheckRunState` (autocompletes known values, tolerates future GitHub additions). */
-export const CheckRunStateSchema = Schema.Union([
-  Schema.Literals([
-    "ACTION_REQUIRED",
-    "CANCELLED",
-    "COMPLETED",
-    "FAILURE",
-    "IN_PROGRESS",
-    "NEUTRAL",
-    "PENDING",
-    "QUEUED",
-    "SKIPPED",
-    "STALE",
-    "STARTUP_FAILURE",
-    "SUCCESS",
-    "TIMED_OUT",
-    "WAITING"
-  ]),
-  Schema.StringForLiteralAutocomplete
+export type CheckRunState =
+  | "ACTION_REQUIRED"
+  | "CANCELLED"
+  | "COMPLETED"
+  | "FAILURE"
+  | "IN_PROGRESS"
+  | "NEUTRAL"
+  | "PENDING"
+  | "QUEUED"
+  | "SKIPPED"
+  | "STALE"
+  | "STARTUP_FAILURE"
+  | "SUCCESS"
+  | "TIMED_OUT"
+  | "WAITING"
+  | (string & {})
+export const CheckRunStateSchema: Schema.Codec<CheckRunState> = openEnum([
+  "ACTION_REQUIRED",
+  "CANCELLED",
+  "COMPLETED",
+  "FAILURE",
+  "IN_PROGRESS",
+  "NEUTRAL",
+  "PENDING",
+  "QUEUED",
+  "SKIPPED",
+  "STALE",
+  "STARTUP_FAILURE",
+  "SUCCESS",
+  "TIMED_OUT",
+  "WAITING"
 ])
-export type CheckRunState = typeof CheckRunStateSchema.Type
 
 /** Open GraphQL enum `CheckStatusState` (autocompletes known values, tolerates future GitHub additions). */
-export const CheckStatusStateSchema = Schema.Union([
-  Schema.Literals(["COMPLETED", "IN_PROGRESS", "PENDING", "QUEUED", "REQUESTED", "WAITING"]),
-  Schema.StringForLiteralAutocomplete
-])
-export type CheckStatusState = typeof CheckStatusStateSchema.Type
+export type CheckStatusState =
+  | "COMPLETED"
+  | "IN_PROGRESS"
+  | "PENDING"
+  | "QUEUED"
+  | "REQUESTED"
+  | "WAITING"
+  | (string & {})
+export const CheckStatusStateSchema: Schema.Codec<CheckStatusState> = openEnum(["COMPLETED", "IN_PROGRESS", "PENDING", "QUEUED", "REQUESTED", "WAITING"])
 
 /** Open GraphQL enum `DiffSide` (autocompletes known values, tolerates future GitHub additions). */
-export const DiffSideSchema = Schema.Union([
-  Schema.Literals(["LEFT", "RIGHT"]),
-  Schema.StringForLiteralAutocomplete
-])
-export type DiffSide = typeof DiffSideSchema.Type
+export type DiffSide = "LEFT" | "RIGHT" | (string & {})
+export const DiffSideSchema: Schema.Codec<DiffSide> = openEnum(["LEFT", "RIGHT"])
 
 /** Open GraphQL enum `IssueClosedStateReason` (autocompletes known values, tolerates future GitHub additions). */
-export const IssueClosedStateReasonSchema = Schema.Union([
-  Schema.Literals(["COMPLETED", "DUPLICATE", "NOT_PLANNED"]),
-  Schema.StringForLiteralAutocomplete
-])
-export type IssueClosedStateReason = typeof IssueClosedStateReasonSchema.Type
+export type IssueClosedStateReason = "COMPLETED" | "DUPLICATE" | "NOT_PLANNED" | (string & {})
+export const IssueClosedStateReasonSchema: Schema.Codec<IssueClosedStateReason> = openEnum(["COMPLETED", "DUPLICATE", "NOT_PLANNED"])
 
 /** Open GraphQL enum `IssueEventConfidenceLevel` (autocompletes known values, tolerates future GitHub additions). */
-export const IssueEventConfidenceLevelSchema = Schema.Union([
-  Schema.Literals(["HIGH", "LOW", "MEDIUM"]),
-  Schema.StringForLiteralAutocomplete
-])
-export type IssueEventConfidenceLevel = typeof IssueEventConfidenceLevelSchema.Type
+export type IssueEventConfidenceLevel = "HIGH" | "LOW" | "MEDIUM" | (string & {})
+export const IssueEventConfidenceLevelSchema: Schema.Codec<IssueEventConfidenceLevel> = openEnum(["HIGH", "LOW", "MEDIUM"])
 
 /** Open GraphQL enum `IssueFieldUpdateOperation` (autocompletes known values, tolerates future GitHub additions). */
-export const IssueFieldUpdateOperationSchema = Schema.Union([
-  Schema.Literals(["ADD", "CLEAR", "REMOVE", "SET"]),
-  Schema.StringForLiteralAutocomplete
-])
-export type IssueFieldUpdateOperation = typeof IssueFieldUpdateOperationSchema.Type
+export type IssueFieldUpdateOperation = "ADD" | "CLEAR" | "REMOVE" | "SET" | (string & {})
+export const IssueFieldUpdateOperationSchema: Schema.Codec<IssueFieldUpdateOperation> = openEnum(["ADD", "CLEAR", "REMOVE", "SET"])
 
 /** Open GraphQL enum `IssueState` (autocompletes known values, tolerates future GitHub additions). */
-export const IssueStateSchema = Schema.Union([
-  Schema.Literals(["CLOSED", "OPEN"]),
-  Schema.StringForLiteralAutocomplete
-])
-export type IssueState = typeof IssueStateSchema.Type
+export type IssueState = "CLOSED" | "OPEN" | (string & {})
+export const IssueStateSchema: Schema.Codec<IssueState> = openEnum(["CLOSED", "OPEN"])
 
 /** Open GraphQL enum `IssueStateReason` (autocompletes known values, tolerates future GitHub additions). */
-export const IssueStateReasonSchema = Schema.Union([
-  Schema.Literals(["COMPLETED", "DUPLICATE", "NOT_PLANNED", "REOPENED"]),
-  Schema.StringForLiteralAutocomplete
-])
-export type IssueStateReason = typeof IssueStateReasonSchema.Type
+export type IssueStateReason = "COMPLETED" | "DUPLICATE" | "NOT_PLANNED" | "REOPENED" | (string & {})
+export const IssueStateReasonSchema: Schema.Codec<IssueStateReason> = openEnum(["COMPLETED", "DUPLICATE", "NOT_PLANNED", "REOPENED"])
 
 /** Open GraphQL enum `MergeableState` (autocompletes known values, tolerates future GitHub additions). */
-export const MergeableStateSchema = Schema.Union([
-  Schema.Literals(["CONFLICTING", "MERGEABLE", "UNKNOWN"]),
-  Schema.StringForLiteralAutocomplete
-])
-export type MergeableState = typeof MergeableStateSchema.Type
+export type MergeableState = "CONFLICTING" | "MERGEABLE" | "UNKNOWN" | (string & {})
+export const MergeableStateSchema: Schema.Codec<MergeableState> = openEnum(["CONFLICTING", "MERGEABLE", "UNKNOWN"])
 
 /** Open GraphQL enum `MergeStateStatus` (autocompletes known values, tolerates future GitHub additions). */
-export const MergeStateStatusSchema = Schema.Union([
-  Schema.Literals([
-    "BEHIND",
-    "BLOCKED",
-    "CLEAN",
-    "DIRTY",
-    "DRAFT",
-    "HAS_HOOKS",
-    "UNKNOWN",
-    "UNSTABLE"
-  ]),
-  Schema.StringForLiteralAutocomplete
+export type MergeStateStatus =
+  | "BEHIND"
+  | "BLOCKED"
+  | "CLEAN"
+  | "DIRTY"
+  | "DRAFT"
+  | "HAS_HOOKS"
+  | "UNKNOWN"
+  | "UNSTABLE"
+  | (string & {})
+export const MergeStateStatusSchema: Schema.Codec<MergeStateStatus> = openEnum([
+  "BEHIND",
+  "BLOCKED",
+  "CLEAN",
+  "DIRTY",
+  "DRAFT",
+  "HAS_HOOKS",
+  "UNKNOWN",
+  "UNSTABLE"
 ])
-export type MergeStateStatus = typeof MergeStateStatusSchema.Type
 
 /** Open GraphQL enum `PatchStatus` (autocompletes known values, tolerates future GitHub additions). */
-export const PatchStatusSchema = Schema.Union([
-  Schema.Literals(["ADDED", "CHANGED", "COPIED", "DELETED", "MODIFIED", "RENAMED"]),
-  Schema.StringForLiteralAutocomplete
-])
-export type PatchStatus = typeof PatchStatusSchema.Type
+export type PatchStatus = "ADDED" | "CHANGED" | "COPIED" | "DELETED" | "MODIFIED" | "RENAMED" | (string & {})
+export const PatchStatusSchema: Schema.Codec<PatchStatus> = openEnum(["ADDED", "CHANGED", "COPIED", "DELETED", "MODIFIED", "RENAMED"])
 
 /** Open GraphQL enum `PullRequestReviewDecision` (autocompletes known values, tolerates future GitHub additions). */
-export const PullRequestReviewDecisionSchema = Schema.Union([
-  Schema.Literals(["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"]),
-  Schema.StringForLiteralAutocomplete
-])
-export type PullRequestReviewDecision = typeof PullRequestReviewDecisionSchema.Type
+export type PullRequestReviewDecision = "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | (string & {})
+export const PullRequestReviewDecisionSchema: Schema.Codec<PullRequestReviewDecision> = openEnum(["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"])
 
 /** Open GraphQL enum `PullRequestReviewEvent` (autocompletes known values, tolerates future GitHub additions). */
-export const PullRequestReviewEventSchema = Schema.Union([
-  Schema.Literals(["APPROVE", "COMMENT", "DISMISS", "REQUEST_CHANGES"]),
-  Schema.StringForLiteralAutocomplete
-])
-export type PullRequestReviewEvent = typeof PullRequestReviewEventSchema.Type
+export type PullRequestReviewEvent = "APPROVE" | "COMMENT" | "DISMISS" | "REQUEST_CHANGES" | (string & {})
+export const PullRequestReviewEventSchema: Schema.Codec<PullRequestReviewEvent> = openEnum(["APPROVE", "COMMENT", "DISMISS", "REQUEST_CHANGES"])
 
 /** Open GraphQL enum `PullRequestReviewState` (autocompletes known values, tolerates future GitHub additions). */
-export const PullRequestReviewStateSchema = Schema.Union([
-  Schema.Literals(["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING"]),
-  Schema.StringForLiteralAutocomplete
-])
-export type PullRequestReviewState = typeof PullRequestReviewStateSchema.Type
+export type PullRequestReviewState = "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING" | (string & {})
+export const PullRequestReviewStateSchema: Schema.Codec<PullRequestReviewState> = openEnum(["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING"])
 
 /** Open GraphQL enum `PullRequestReviewThreadResolutionReason` (autocompletes known values, tolerates future GitHub additions). */
-export const PullRequestReviewThreadResolutionReasonSchema = Schema.Union([
-  Schema.Literals(["ADDRESSED", "INVALID", "WONT_FIX"]),
-  Schema.StringForLiteralAutocomplete
-])
-export type PullRequestReviewThreadResolutionReason = typeof PullRequestReviewThreadResolutionReasonSchema.Type
+export type PullRequestReviewThreadResolutionReason = "ADDRESSED" | "INVALID" | "WONT_FIX" | (string & {})
+export const PullRequestReviewThreadResolutionReasonSchema: Schema.Codec<PullRequestReviewThreadResolutionReason> = openEnum(["ADDRESSED", "INVALID", "WONT_FIX"])
 
 /** Open GraphQL enum `PullRequestState` (autocompletes known values, tolerates future GitHub additions). */
-export const PullRequestStateSchema = Schema.Union([
-  Schema.Literals(["CLOSED", "MERGED", "OPEN"]),
-  Schema.StringForLiteralAutocomplete
-])
-export type PullRequestState = typeof PullRequestStateSchema.Type
+export type PullRequestState = "CLOSED" | "MERGED" | "OPEN" | (string & {})
+export const PullRequestStateSchema: Schema.Codec<PullRequestState> = openEnum(["CLOSED", "MERGED", "OPEN"])
 
 /** Open GraphQL enum `PullRequestUpdateState` (autocompletes known values, tolerates future GitHub additions). */
-export const PullRequestUpdateStateSchema = Schema.Union([
-  Schema.Literals(["CLOSED", "OPEN"]),
-  Schema.StringForLiteralAutocomplete
-])
-export type PullRequestUpdateState = typeof PullRequestUpdateStateSchema.Type
+export type PullRequestUpdateState = "CLOSED" | "OPEN" | (string & {})
+export const PullRequestUpdateStateSchema: Schema.Codec<PullRequestUpdateState> = openEnum(["CLOSED", "OPEN"])
 
 /** Open GraphQL enum `StatusState` (autocompletes known values, tolerates future GitHub additions). */
-export const StatusStateSchema = Schema.Union([
-  Schema.Literals(["ERROR", "EXPECTED", "FAILURE", "PENDING", "SUCCESS"]),
-  Schema.StringForLiteralAutocomplete
-])
-export type StatusState = typeof StatusStateSchema.Type
+export type StatusState = "ERROR" | "EXPECTED" | "FAILURE" | "PENDING" | "SUCCESS" | (string & {})
+export const StatusStateSchema: Schema.Codec<StatusState> = openEnum(["ERROR", "EXPECTED", "FAILURE", "PENDING", "SUCCESS"])
 
 // ============================================================================
 // 3. Operation-Scoped Fragment Schemas
 // ============================================================================
 
 /** GraphQL fragment `RateLimitFields` on `RateLimit`. */
-export const RateLimitFieldsSchema = Schema.Struct({
-  remaining: Schema.Int,
-  cost: Schema.Int,
+export interface RateLimitFields {
+  readonly remaining: number
+  readonly cost: number
+  readonly resetAt: GitHubDateTime
+}
+export const RateLimitFieldsSchema: Schema.Decoder<RateLimitFields> = struct<RateLimitFields>({
+  remaining: int,
+  cost: int,
   resetAt: GitHubDateTime
 })
-export type RateLimitFields = typeof RateLimitFieldsSchema.Type
+
+/** GraphQL fragment `UserRefFields` on `User`. */
+export interface UserRefFields {
+  readonly id: GitHubID
+  readonly login: string
+}
+export const UserRefFieldsSchema: Schema.Decoder<UserRefFields> = struct<UserRefFields>({
+  id: GitHubID,
+  login: str
+})
 
 /** GraphQL fragment `PageInfoFields` on `PageInfo`. */
-export const PageInfoFieldsSchema = Schema.Struct({
-  hasNextPage: Schema.Boolean,
-  endCursor: Schema.NullOr(Schema.String)
+export interface PageInfoFields {
+  readonly hasNextPage: boolean
+  readonly endCursor: string | null
+}
+export const PageInfoFieldsSchema: Schema.Decoder<PageInfoFields> = struct<PageInfoFields>({
+  hasNextPage: bool,
+  endCursor: nullable(str)
 })
-export type PageInfoFields = typeof PageInfoFieldsSchema.Type
+
+/** GraphQL fragment `SyncCommentNodeFields` on `IssueComment`. */
+export interface SyncCommentNodeFields {
+  readonly id: GitHubID
+  readonly body: string
+  readonly url: GitHubURI
+}
+export const SyncCommentNodeFieldsSchema: Schema.Decoder<SyncCommentNodeFields> = struct<SyncCommentNodeFields>({
+  id: GitHubID,
+  body: str,
+  url: GitHubURI
+})
 
 /** GraphQL fragment `CommentNodeFields` on `IssueComment`. */
-export const CommentNodeFieldsSchema = Schema.Struct({
+export interface CommentNodeFields {
+  readonly id: GitHubID
+  readonly author: { readonly login: string } | null
+  readonly body: string
+  readonly createdAt: GitHubDateTime
+  readonly updatedAt: GitHubDateTime
+  readonly url: GitHubURI
+}
+export const CommentNodeFieldsSchema: Schema.Decoder<CommentNodeFields> = struct<CommentNodeFields>({
   id: GitHubID,
-  author: Schema.NullOr(Schema.Struct({
-    login: Schema.String
-  })),
-  body: Schema.String,
+  author: nullable(struct<{ readonly login: string }>({ login: str })),
+  body: str,
   createdAt: GitHubDateTime,
   updatedAt: GitHubDateTime,
   url: GitHubURI
 })
-export type CommentNodeFields = typeof CommentNodeFieldsSchema.Type
 
 /** GraphQL fragment `LinkedIssueFields` on `Issue`. */
-export const LinkedIssueFieldsSchema = Schema.Struct({
-  number: Schema.Int,
-  title: Schema.String,
+export interface LinkedIssueFields {
+  readonly number: number
+  readonly title: string
+  readonly state: IssueState
+  readonly url: GitHubURI
+  readonly repository: { readonly nameWithOwner: string }
+}
+export const LinkedIssueFieldsSchema: Schema.Decoder<LinkedIssueFields> = struct<LinkedIssueFields>({
+  number: int,
+  title: str,
   state: IssueStateSchema,
   url: GitHubURI,
-  repository: Schema.Struct({
-    nameWithOwner: Schema.String
-  })
+  repository: struct<{ readonly nameWithOwner: string }>({ nameWithOwner: str })
 })
-export type LinkedIssueFields = typeof LinkedIssueFieldsSchema.Type
+
+/** `User` branch of `RequestedReviewer`. */
+export interface RequestedReviewerUser {
+  readonly __typename: "User"
+  readonly login: string
+}
+export const RequestedReviewerUserSchema: Schema.Decoder<RequestedReviewerUser> = struct<RequestedReviewerUser>({
+  __typename: lit("User"),
+  login: str
+})
+
+/** `Team` branch of `RequestedReviewer`. */
+export interface RequestedReviewerTeam {
+  readonly __typename: "Team"
+  readonly name: string
+}
+export const RequestedReviewerTeamSchema: Schema.Decoder<RequestedReviewerTeam> = struct<RequestedReviewerTeam>({
+  __typename: lit("Team"),
+  name: str
+})
+
+/** Uncovered concrete `RequestedReviewer` variants. */
+export interface RequestedReviewerOther {
+  readonly __typename: "Bot" | "EnterpriseTeam" | "Mannequin"
+}
+export const RequestedReviewerOtherSchema: Schema.Decoder<RequestedReviewerOther> = struct<RequestedReviewerOther>({
+  __typename: lits(["Bot", "EnterpriseTeam", "Mannequin"])
+})
+
+/** GraphQL fragment `RequestedReviewerFields` on `RequestedReviewer`. */
+export type RequestedReviewerFields =
+  | RequestedReviewerUser
+  | RequestedReviewerTeam
+  | RequestedReviewerOther
+  | UnknownTypename
+export const RequestedReviewerFieldsSchema: Schema.Decoder<RequestedReviewerFields> = unionOf<RequestedReviewerFields>()([
+  RequestedReviewerUserSchema,
+  RequestedReviewerTeamSchema,
+  RequestedReviewerOtherSchema,
+  unknownTypenameMember(["User", "Team", "Bot", "EnterpriseTeam", "Mannequin"])
+])
 
 /** GraphQL fragment `CheckRunLiteFields` on `CheckRun`. */
-export const CheckRunLiteFieldsSchema = Schema.Struct({
-  __typename: Schema.Literal("CheckRun"),
-  name: Schema.String,
+export interface CheckRunLiteFields {
+  readonly __typename: "CheckRun"
+  readonly name: string
+  readonly status: CheckStatusState
+  readonly conclusion: CheckConclusionState | null
+  readonly detailsUrl: GitHubURI | null
+}
+export const CheckRunLiteFieldsSchema: Schema.Decoder<CheckRunLiteFields> = struct<CheckRunLiteFields>({
+  __typename: lit("CheckRun"),
+  name: str,
   status: CheckStatusStateSchema,
-  conclusion: Schema.NullOr(CheckConclusionStateSchema),
-  detailsUrl: Schema.NullOr(GitHubURI)
+  conclusion: nullable(CheckConclusionStateSchema),
+  detailsUrl: nullable(GitHubURI)
 })
-export type CheckRunLiteFields = typeof CheckRunLiteFieldsSchema.Type
+
+/** Nested selection on GraphQL `WorkflowRun`. */
+export interface CheckRunDetailedCheckSuiteWorkflowRun {
+  readonly event: string
+  readonly runNumber: number
+  readonly workflow: { readonly name: string }
+}
+export const CheckRunDetailedCheckSuiteWorkflowRunSchema: Schema.Decoder<CheckRunDetailedCheckSuiteWorkflowRun> = struct<CheckRunDetailedCheckSuiteWorkflowRun>({
+  event: str,
+  runNumber: int,
+  workflow: struct<{ readonly name: string }>({ name: str })
+})
 
 /** GraphQL fragment `CheckRunDetailedFields` on `CheckRun`. */
-export const CheckRunDetailedFieldsSchema = Schema.Struct({
-  __typename: Schema.Literal("CheckRun"),
-  name: Schema.String,
+export interface CheckRunDetailedFields {
+  readonly __typename: "CheckRun"
+  readonly name: string
+  readonly status: CheckStatusState
+  readonly conclusion: CheckConclusionState | null
+  readonly detailsUrl: GitHubURI | null
+  readonly startedAt: GitHubDateTime | null
+  readonly completedAt: GitHubDateTime | null
+  readonly checkSuite: { readonly workflowRun: CheckRunDetailedCheckSuiteWorkflowRun | null }
+}
+export const CheckRunDetailedFieldsSchema: Schema.Decoder<CheckRunDetailedFields> = struct<CheckRunDetailedFields>({
+  __typename: lit("CheckRun"),
+  name: str,
   status: CheckStatusStateSchema,
-  conclusion: Schema.NullOr(CheckConclusionStateSchema),
-  detailsUrl: Schema.NullOr(GitHubURI),
-  startedAt: Schema.NullOr(GitHubDateTime),
-  completedAt: Schema.NullOr(GitHubDateTime),
-  checkSuite: Schema.Struct({
-    workflowRun: Schema.NullOr(Schema.Struct({
-      event: Schema.String,
-      runNumber: Schema.Int,
-      workflow: Schema.Struct({
-        name: Schema.String
-      })
-    }))
-  })
+  conclusion: nullable(CheckConclusionStateSchema),
+  detailsUrl: nullable(GitHubURI),
+  startedAt: nullable(GitHubDateTime),
+  completedAt: nullable(GitHubDateTime),
+  checkSuite: struct<{ readonly workflowRun: CheckRunDetailedCheckSuiteWorkflowRun | null }>({ workflowRun: nullable(CheckRunDetailedCheckSuiteWorkflowRunSchema) })
 })
-export type CheckRunDetailedFields = typeof CheckRunDetailedFieldsSchema.Type
 
 /** GraphQL fragment `StatusContextFields` on `StatusContext`. */
-export const StatusContextFieldsSchema = Schema.Struct({
-  __typename: Schema.Literal("StatusContext"),
-  context: Schema.String,
+export interface StatusContextFields {
+  readonly __typename: "StatusContext"
+  readonly context: string
+  readonly state: StatusState
+  readonly description: string | null
+  readonly targetUrl: GitHubURI | null
+}
+export const StatusContextFieldsSchema: Schema.Decoder<StatusContextFields> = struct<StatusContextFields>({
+  __typename: lit("StatusContext"),
+  context: str,
   state: StatusStateSchema,
-  description: Schema.NullOr(Schema.String),
-  targetUrl: Schema.NullOr(GitHubURI)
+  description: nullable(str),
+  targetUrl: nullable(GitHubURI)
 })
-export type StatusContextFields = typeof StatusContextFieldsSchema.Type
+
+/** Nested selection on GraphQL `StatusCheckRollupContextConnection`. */
+export interface StatusCheckRollupSummaryContexts {
+  readonly totalCount: number
+  readonly checkRunCountsByState: ReadonlyArray<{ readonly state: CheckRunState; readonly count: number }> | null
+  readonly statusContextCountsByState: ReadonlyArray<{ readonly state: StatusState; readonly count: number }> | null
+}
+export const StatusCheckRollupSummaryContextsSchema: Schema.Decoder<StatusCheckRollupSummaryContexts> = struct<StatusCheckRollupSummaryContexts>({
+  totalCount: int,
+  checkRunCountsByState: nullable(list(struct<{ readonly state: CheckRunState; readonly count: number }>({ state: CheckRunStateSchema, count: int }))),
+  statusContextCountsByState: nullable(list(struct<{ readonly state: StatusState; readonly count: number }>({ state: StatusStateSchema, count: int })))
+})
 
 /** GraphQL fragment `StatusCheckRollupSummaryFields` on `StatusCheckRollup`. */
-export const StatusCheckRollupSummaryFieldsSchema = Schema.Struct({
+export interface StatusCheckRollupSummaryFields {
+  readonly state: StatusState
+  readonly contexts: StatusCheckRollupSummaryContexts
+}
+export const StatusCheckRollupSummaryFieldsSchema: Schema.Decoder<StatusCheckRollupSummaryFields> = struct<StatusCheckRollupSummaryFields>({
   state: StatusStateSchema,
-  contexts: Schema.Struct({
-    totalCount: Schema.Int,
-    checkRunCountsByState: Schema.NullOr(Schema.Array(Schema.Struct({
-      state: CheckRunStateSchema,
-      count: Schema.Int
-    }))),
-    statusContextCountsByState: Schema.NullOr(Schema.Array(Schema.Struct({
-      state: StatusStateSchema,
-      count: Schema.Int
-    })))
-  })
+  contexts: StatusCheckRollupSummaryContextsSchema
 })
-export type StatusCheckRollupSummaryFields = typeof StatusCheckRollupSummaryFieldsSchema.Type
+
+/** Discriminated union on GraphQL `StatusCheckRollupContext`. */
+export type StatusCheckRollupContextLite =
+  | CheckRunLiteFields
+  | StatusContextFields
+  | UnknownTypename
+export const StatusCheckRollupContextLiteSchema: Schema.Decoder<StatusCheckRollupContextLite> = unionOf<StatusCheckRollupContextLite>()([
+  CheckRunLiteFieldsSchema,
+  StatusContextFieldsSchema,
+  unknownTypenameMember(["CheckRun", "StatusContext"])
+])
+
+/** GraphQL fragment `StatusCheckRollupContextsLiteFields` on `StatusCheckRollupContextConnection`. */
+export interface StatusCheckRollupContextsLiteFields {
+  readonly totalCount: number
+  readonly checkRunCountsByState: ReadonlyArray<{ readonly state: CheckRunState; readonly count: number }> | null
+  readonly statusContextCountsByState: ReadonlyArray<{ readonly state: StatusState; readonly count: number }> | null
+  readonly pageInfo: PageInfoFields
+  readonly nodes: ReadonlyArray<StatusCheckRollupContextLite | null> | null
+}
+export const StatusCheckRollupContextsLiteFieldsSchema: Schema.Decoder<StatusCheckRollupContextsLiteFields> = struct<StatusCheckRollupContextsLiteFields>({
+  totalCount: int,
+  checkRunCountsByState: nullable(list(struct<{ readonly state: CheckRunState; readonly count: number }>({ state: CheckRunStateSchema, count: int }))),
+  statusContextCountsByState: nullable(list(struct<{ readonly state: StatusState; readonly count: number }>({ state: StatusStateSchema, count: int }))),
+  pageInfo: PageInfoFieldsSchema,
+  nodes: nullable(list(nullable(StatusCheckRollupContextLiteSchema)))
+})
+
+/** Discriminated union on GraphQL `StatusCheckRollupContext`. */
+export type StatusCheckRollupContextDetailed =
+  | CheckRunDetailedFields
+  | StatusContextFields
+  | UnknownTypename
+export const StatusCheckRollupContextDetailedSchema: Schema.Decoder<StatusCheckRollupContextDetailed> = unionOf<StatusCheckRollupContextDetailed>()([
+  CheckRunDetailedFieldsSchema,
+  StatusContextFieldsSchema,
+  unknownTypenameMember(["CheckRun", "StatusContext"])
+])
+
+/** GraphQL fragment `StatusCheckRollupContextsDetailedFields` on `StatusCheckRollupContextConnection`. */
+export interface StatusCheckRollupContextsDetailedFields {
+  readonly totalCount: number
+  readonly checkRunCountsByState: ReadonlyArray<{ readonly state: CheckRunState; readonly count: number }> | null
+  readonly statusContextCountsByState: ReadonlyArray<{ readonly state: StatusState; readonly count: number }> | null
+  readonly pageInfo: PageInfoFields
+  readonly nodes: ReadonlyArray<StatusCheckRollupContextDetailed | null> | null
+}
+export const StatusCheckRollupContextsDetailedFieldsSchema: Schema.Decoder<StatusCheckRollupContextsDetailedFields> = struct<StatusCheckRollupContextsDetailedFields>({
+  totalCount: int,
+  checkRunCountsByState: nullable(list(struct<{ readonly state: CheckRunState; readonly count: number }>({ state: CheckRunStateSchema, count: int }))),
+  statusContextCountsByState: nullable(list(struct<{ readonly state: StatusState; readonly count: number }>({ state: StatusStateSchema, count: int }))),
+  pageInfo: PageInfoFieldsSchema,
+  nodes: nullable(list(nullable(StatusCheckRollupContextDetailedSchema)))
+})
+
+/** Nested selection on GraphQL `PullRequestReviewComment`. */
+export interface ReviewThreadCommentsNode {
+  readonly author: { readonly login: string } | null
+  readonly body: string
+  readonly createdAt: GitHubDateTime
+  readonly url: GitHubURI
+}
+export const ReviewThreadCommentsNodeSchema: Schema.Decoder<ReviewThreadCommentsNode> = struct<ReviewThreadCommentsNode>({
+  author: nullable(struct<{ readonly login: string }>({ login: str })),
+  body: str,
+  createdAt: GitHubDateTime,
+  url: GitHubURI
+})
 
 /** GraphQL fragment `ReviewThreadFields` on `PullRequestReviewThread`. */
-export const ReviewThreadFieldsSchema = Schema.Struct({
+export interface ReviewThreadFields {
+  readonly id: GitHubID
+  readonly isResolved: boolean
+  readonly isOutdated: boolean
+  readonly path: string
+  readonly line: number | null
+  readonly originalLine: number | null
+  readonly comments: { readonly nodes: ReadonlyArray<ReviewThreadCommentsNode | null> | null }
+}
+export const ReviewThreadFieldsSchema: Schema.Decoder<ReviewThreadFields> = struct<ReviewThreadFields>({
   id: GitHubID,
-  isResolved: Schema.Boolean,
-  isOutdated: Schema.Boolean,
-  path: Schema.String,
-  line: Schema.NullOr(Schema.Int),
-  originalLine: Schema.NullOr(Schema.Int),
-  comments: Schema.Struct({
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-      author: Schema.NullOr(Schema.Struct({
-        login: Schema.String
-      })),
-      body: Schema.String,
-      createdAt: GitHubDateTime,
-      url: GitHubURI
-    }))))
-  })
+  isResolved: bool,
+  isOutdated: bool,
+  path: str,
+  line: nullable(int),
+  originalLine: nullable(int),
+  comments: struct<{ readonly nodes: ReadonlyArray<ReviewThreadCommentsNode | null> | null }>({ nodes: nullable(list(nullable(ReviewThreadCommentsNodeSchema))) })
 })
-export type ReviewThreadFields = typeof ReviewThreadFieldsSchema.Type
+
+/** Nested selection on GraphQL `LabelConnection`. */
+export interface LabelConnection {
+  readonly nodes: ReadonlyArray<{ readonly name: string } | null> | null
+}
+export const LabelConnectionSchema: Schema.Decoder<LabelConnection> = struct<LabelConnection>({
+  nodes: nullable(list(nullable(struct<{ readonly name: string }>({ name: str }))))
+})
+
+/** Nested selection on GraphQL `UserConnection`. */
+export interface UserConnection {
+  readonly nodes: ReadonlyArray<{ readonly login: string } | null> | null
+}
+export const UserConnectionSchema: Schema.Decoder<UserConnection> = struct<UserConnection>({
+  nodes: nullable(list(nullable(struct<{ readonly login: string }>({ login: str }))))
+})
+
+/** Nested selection on GraphQL `Issue`. */
+export interface IssueCoreParent {
+  readonly number: number
+  readonly title: string
+  readonly state: IssueState
+  readonly url: GitHubURI
+}
+export const IssueCoreParentSchema: Schema.Decoder<IssueCoreParent> = struct<IssueCoreParent>({
+  number: int,
+  title: str,
+  state: IssueStateSchema,
+  url: GitHubURI
+})
+
+/** Nested selection on GraphQL `SubIssuesSummary`. */
+export interface IssueCoreSubIssuesSummary {
+  readonly total: number
+  readonly completed: number
+  readonly percentCompleted: number
+}
+export const IssueCoreSubIssuesSummarySchema: Schema.Decoder<IssueCoreSubIssuesSummary> = struct<IssueCoreSubIssuesSummary>({
+  total: int,
+  completed: int,
+  percentCompleted: int
+})
 
 /** GraphQL fragment `IssueCoreFields` on `Issue`. */
-export const IssueCoreFieldsSchema = Schema.Struct({
+export interface IssueCoreFields {
+  readonly id: GitHubID
+  readonly databaseId: number | null
+  readonly number: number
+  readonly title: string
+  readonly state: IssueState
+  readonly stateReason: IssueStateReason | null
+  readonly url: GitHubURI
+  readonly author: { readonly login: string } | null
+  readonly body?: string | undefined
+  readonly labels: LabelConnection | null
+  readonly assignees: UserConnection
+  readonly createdAt: GitHubDateTime
+  readonly updatedAt: GitHubDateTime
+  readonly closedAt: GitHubDateTime | null
+  readonly comments?: { readonly totalCount: number; readonly nodes?: ReadonlyArray<CommentNodeFields | null> | null | undefined } | undefined
+  readonly parent: IssueCoreParent | null
+  readonly subIssuesSummary: IssueCoreSubIssuesSummary
+  readonly blockedBy: { readonly nodes: ReadonlyArray<LinkedIssueFields | null> | null }
+  readonly blocking: { readonly nodes: ReadonlyArray<LinkedIssueFields | null> | null }
+}
+const IssueCoreFieldsFields: DecoderFields<IssueCoreFields> = {
   id: GitHubID,
-  databaseId: Schema.NullOr(Schema.Int),
-  number: Schema.Int,
-  title: Schema.String,
+  databaseId: nullable(int),
+  number: int,
+  title: str,
   state: IssueStateSchema,
-  stateReason: Schema.NullOr(IssueStateReasonSchema),
+  stateReason: nullable(IssueStateReasonSchema),
   url: GitHubURI,
-  author: Schema.NullOr(Schema.Struct({
-    login: Schema.String
-  })),
-  body: Schema.optional(Schema.String),
-  labels: Schema.NullOr(Schema.Struct({
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-      name: Schema.String
-    }))))
-  })),
-  assignees: Schema.Struct({
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-      login: Schema.String
-    }))))
-  }),
+  author: nullable(struct<{ readonly login: string }>({ login: str })),
+  body: opt(str),
+  labels: nullable(LabelConnectionSchema),
+  assignees: UserConnectionSchema,
   createdAt: GitHubDateTime,
   updatedAt: GitHubDateTime,
-  closedAt: Schema.NullOr(GitHubDateTime),
-  comments: Schema.optional(Schema.Struct({
-    totalCount: Schema.Int,
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(CommentNodeFieldsSchema)))
-  })),
-  parent: Schema.NullOr(Schema.Struct({
-    number: Schema.Int,
-    title: Schema.String,
-    state: IssueStateSchema,
-    url: GitHubURI
-  })),
-  subIssuesSummary: Schema.Struct({
-    total: Schema.Int,
-    completed: Schema.Int,
-    percentCompleted: Schema.Int
-  }),
-  blockedBy: Schema.Struct({
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(LinkedIssueFieldsSchema)))
-  }),
-  blocking: Schema.Struct({
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(LinkedIssueFieldsSchema)))
-  })
+  closedAt: nullable(GitHubDateTime),
+  comments: opt(struct<{ readonly totalCount: number; readonly nodes?: ReadonlyArray<CommentNodeFields | null> | null | undefined }>({ totalCount: int, nodes: opt(nullable(list(nullable(CommentNodeFieldsSchema)))) })),
+  parent: nullable(IssueCoreParentSchema),
+  subIssuesSummary: IssueCoreSubIssuesSummarySchema,
+  blockedBy: struct<{ readonly nodes: ReadonlyArray<LinkedIssueFields | null> | null }>({ nodes: nullable(list(nullable(LinkedIssueFieldsSchema))) }),
+  blocking: struct<{ readonly nodes: ReadonlyArray<LinkedIssueFields | null> | null }>({ nodes: nullable(list(nullable(LinkedIssueFieldsSchema))) })
+}
+export const IssueCoreFieldsSchema: Schema.Decoder<IssueCoreFields> = struct(IssueCoreFieldsFields)
+
+/** GraphQL fragment `SubIssuesConnectionFields` on `IssueConnection`. */
+export interface SubIssuesConnectionFields {
+  readonly pageInfo: PageInfoFields
+  readonly nodes: ReadonlyArray<IssueCoreFields | null> | null
+}
+export const SubIssuesConnectionFieldsSchema: Schema.Decoder<SubIssuesConnectionFields> = struct<SubIssuesConnectionFields>({
+  pageInfo: PageInfoFieldsSchema,
+  nodes: nullable(list(nullable(IssueCoreFieldsSchema)))
 })
-export type IssueCoreFields = typeof IssueCoreFieldsSchema.Type
+
+/** Nested selection on GraphQL `PullRequestReviewThreadConnection`. */
+export interface PRListBaseReviewThreads {
+  readonly totalCount: number
+  readonly nodes: ReadonlyArray<{ readonly isResolved: boolean } | null> | null
+}
+export const PRListBaseReviewThreadsSchema: Schema.Decoder<PRListBaseReviewThreads> = struct<PRListBaseReviewThreads>({
+  totalCount: int,
+  nodes: nullable(list(nullable(struct<{ readonly isResolved: boolean }>({ isResolved: bool }))))
+})
+
+/** Nested selection on GraphQL `ReviewRequestConnection`. */
+export interface ReviewRequestConnection {
+  readonly totalCount: number
+  readonly nodes: ReadonlyArray<{ readonly requestedReviewer: RequestedReviewerFields | null } | null> | null
+}
+export const ReviewRequestConnectionSchema: Schema.Decoder<ReviewRequestConnection> = struct<ReviewRequestConnection>({
+  totalCount: int,
+  nodes: nullable(list(nullable(struct<{ readonly requestedReviewer: RequestedReviewerFields | null }>({ requestedReviewer: nullable(RequestedReviewerFieldsSchema) }))))
+})
+
+/** Nested selection on GraphQL `PullRequestCommit`. */
+export interface PRListBaseCommitsNode {
+  readonly commit: { readonly oid: GitObjectID; readonly statusCheckRollup: StatusCheckRollupSummaryFields | null }
+}
+export const PRListBaseCommitsNodeSchema: Schema.Decoder<PRListBaseCommitsNode> = struct<PRListBaseCommitsNode>({
+  commit: struct<{ readonly oid: GitObjectID; readonly statusCheckRollup: StatusCheckRollupSummaryFields | null }>({ oid: GitObjectID, statusCheckRollup: nullable(StatusCheckRollupSummaryFieldsSchema) })
+})
 
 /** GraphQL fragment `PRListBaseFields` on `PullRequest`. */
-export const PRListBaseFieldsSchema = Schema.Struct({
+export interface PRListBaseFields {
+  readonly id: GitHubID
+  readonly fullDatabaseId: GitHubBigInt | null
+  readonly number: number
+  readonly title: string
+  readonly isDraft: boolean
+  readonly url: GitHubURI
+  readonly author: { readonly login: string } | null
+  readonly body?: string | undefined
+  readonly labels: LabelConnection | null
+  readonly assignees: UserConnection
+  readonly headRefName: string
+  readonly baseRefName: string
+  readonly mergeable: MergeableState
+  readonly mergeStateStatus: MergeStateStatus
+  readonly reviewDecision: PullRequestReviewDecision | null
+  readonly additions: number
+  readonly deletions: number
+  readonly changedFiles: number
+  readonly createdAt: GitHubDateTime
+  readonly updatedAt: GitHubDateTime
+  readonly mergedAt: GitHubDateTime | null
+  readonly comments: { readonly totalCount: number }
+  readonly reviews: { readonly totalCount: number } | null
+  readonly reviewThreads: PRListBaseReviewThreads
+  readonly reviewRequests: ReviewRequestConnection | null
+  readonly commits: { readonly nodes: ReadonlyArray<PRListBaseCommitsNode | null> | null }
+}
+const PRListBaseFieldsFields: DecoderFields<PRListBaseFields> = {
   id: GitHubID,
-  databaseId: Schema.NullOr(Schema.Int),
-  number: Schema.Int,
-  title: Schema.String,
-  isDraft: Schema.Boolean,
+  fullDatabaseId: nullable(GitHubBigInt),
+  number: int,
+  title: str,
+  isDraft: bool,
   url: GitHubURI,
-  author: Schema.NullOr(Schema.Struct({
-    login: Schema.String
-  })),
-  body: Schema.optional(Schema.String),
-  labels: Schema.NullOr(Schema.Struct({
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-      name: Schema.String
-    }))))
-  })),
-  assignees: Schema.Struct({
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-      login: Schema.String
-    }))))
-  }),
-  headRefName: Schema.String,
-  baseRefName: Schema.String,
+  author: nullable(struct<{ readonly login: string }>({ login: str })),
+  body: opt(str),
+  labels: nullable(LabelConnectionSchema),
+  assignees: UserConnectionSchema,
+  headRefName: str,
+  baseRefName: str,
   mergeable: MergeableStateSchema,
   mergeStateStatus: MergeStateStatusSchema,
-  reviewDecision: Schema.NullOr(PullRequestReviewDecisionSchema),
-  additions: Schema.Int,
-  deletions: Schema.Int,
-  changedFiles: Schema.Int,
+  reviewDecision: nullable(PullRequestReviewDecisionSchema),
+  additions: int,
+  deletions: int,
+  changedFiles: int,
   createdAt: GitHubDateTime,
   updatedAt: GitHubDateTime,
-  mergedAt: Schema.NullOr(GitHubDateTime),
-  comments: Schema.Struct({
-    totalCount: Schema.Int
-  }),
-  reviews: Schema.NullOr(Schema.Struct({
-    totalCount: Schema.Int
-  })),
-  reviewThreads: Schema.Struct({
-    totalCount: Schema.Int,
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-      isResolved: Schema.Boolean
-    }))))
-  }),
-  reviewRequests: Schema.NullOr(Schema.Struct({
-    totalCount: Schema.Int,
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-      requestedReviewer: Schema.NullOr(Schema.Union([
-        Schema.Struct({
-          __typename: Schema.Literal("User"),
-          login: Schema.String
-        }),
-        Schema.Struct({
-          __typename: Schema.Literal("Team"),
-          name: Schema.String
-        }),
-        Schema.Struct({ __typename: Schema.Literals(["Bot", "EnterpriseTeam", "Mannequin"]) }),
-        unknownTypenameMember(["User", "Team", "Bot", "EnterpriseTeam", "Mannequin"])
-      ]))
-    }))))
-  })),
-  commits: Schema.Struct({
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-      commit: Schema.Struct({
-        oid: GitObjectID,
-        statusCheckRollup: Schema.NullOr(StatusCheckRollupSummaryFieldsSchema)
-      })
-    }))))
-  })
-})
-export type PRListBaseFields = typeof PRListBaseFieldsSchema.Type
+  mergedAt: nullable(GitHubDateTime),
+  comments: struct<{ readonly totalCount: number }>({ totalCount: int }),
+  reviews: nullable(struct<{ readonly totalCount: number }>({ totalCount: int })),
+  reviewThreads: PRListBaseReviewThreadsSchema,
+  reviewRequests: nullable(ReviewRequestConnectionSchema),
+  commits: struct<{ readonly nodes: ReadonlyArray<PRListBaseCommitsNode | null> | null }>({ nodes: nullable(list(nullable(PRListBaseCommitsNodeSchema))) })
+}
+export const PRListBaseFieldsSchema: Schema.Decoder<PRListBaseFields> = struct(PRListBaseFieldsFields)
 
 /** GraphQL fragment `PRListFields` on `PullRequest`. */
-export const PRListFieldsSchema = Schema.Struct({
-  ...PRListBaseFieldsSchema.fields,
+export interface PRListFields extends PRListBaseFields {
+  readonly state: PullRequestState
+}
+const PRListFieldsFields: DecoderFields<PRListFields> = {
+  ...PRListBaseFieldsFields,
   state: PullRequestStateSchema
+}
+export const PRListFieldsSchema: Schema.Decoder<PRListFields> = struct(PRListFieldsFields)
+
+/** Nested selection on GraphQL `PullRequestReview`. */
+export interface PRCoreBaseReviewsNode {
+  readonly author: { readonly login: string } | null
+  readonly state: PullRequestReviewState
+  readonly body: string
+  readonly submittedAt: GitHubDateTime | null
+}
+export const PRCoreBaseReviewsNodeSchema: Schema.Decoder<PRCoreBaseReviewsNode> = struct<PRCoreBaseReviewsNode>({
+  author: nullable(struct<{ readonly login: string }>({ login: str })),
+  state: PullRequestReviewStateSchema,
+  body: str,
+  submittedAt: nullable(GitHubDateTime)
 })
-export type PRListFields = typeof PRListFieldsSchema.Type
+
+/** Nested selection on GraphQL `Commit`. */
+export interface PRCoreBaseCommitNode {
+  readonly oid: GitObjectID
+  readonly statusCheckRollup: { readonly state: StatusState; readonly contexts: StatusCheckRollupContextsLiteFields } | null
+}
+export const PRCoreBaseCommitNodeSchema: Schema.Decoder<PRCoreBaseCommitNode> = struct<PRCoreBaseCommitNode>({
+  oid: GitObjectID,
+  statusCheckRollup: nullable(struct<{ readonly state: StatusState; readonly contexts: StatusCheckRollupContextsLiteFields }>({ state: StatusStateSchema, contexts: StatusCheckRollupContextsLiteFieldsSchema }))
+})
+
+/** Nested selection on GraphQL `PullRequestCommitConnection`. */
+export interface PRCoreBaseCommits {
+  readonly nodes: ReadonlyArray<{ readonly commit: PRCoreBaseCommitNode } | null> | null
+}
+export const PRCoreBaseCommitsSchema: Schema.Decoder<PRCoreBaseCommits> = struct<PRCoreBaseCommits>({
+  nodes: nullable(list(nullable(struct<{ readonly commit: PRCoreBaseCommitNode }>({ commit: PRCoreBaseCommitNodeSchema }))))
+})
 
 /** GraphQL fragment `PRCoreBaseFields` on `PullRequest`. */
-export const PRCoreBaseFieldsSchema = Schema.Struct({
+export interface PRCoreBaseFields {
+  readonly id: GitHubID
+  readonly fullDatabaseId: GitHubBigInt | null
+  readonly number: number
+  readonly title: string
+  readonly isDraft: boolean
+  readonly url: GitHubURI
+  readonly author: { readonly login: string } | null
+  readonly body?: string | undefined
+  readonly labels: LabelConnection | null
+  readonly assignees: UserConnection
+  readonly headRefName: string
+  readonly baseRefName: string
+  readonly mergeable: MergeableState
+  readonly mergeStateStatus: MergeStateStatus
+  readonly reviewDecision: PullRequestReviewDecision | null
+  readonly additions: number
+  readonly deletions: number
+  readonly changedFiles: number
+  readonly createdAt: GitHubDateTime
+  readonly updatedAt: GitHubDateTime
+  readonly mergedAt: GitHubDateTime | null
+  readonly comments?: { readonly totalCount: number; readonly nodes?: ReadonlyArray<CommentNodeFields | null> | null | undefined } | undefined
+  readonly reviews: { readonly totalCount: number; readonly nodes: ReadonlyArray<PRCoreBaseReviewsNode | null> | null } | null
+  readonly reviewRequests: ReviewRequestConnection | null
+  readonly reviewThreads: { readonly totalCount: number; readonly nodes: ReadonlyArray<ReviewThreadFields | null> | null }
+  readonly closingIssuesReferences: { readonly nodes: ReadonlyArray<LinkedIssueFields | null> | null } | null
+  readonly commits: PRCoreBaseCommits
+}
+const PRCoreBaseFieldsFields: DecoderFields<PRCoreBaseFields> = {
   id: GitHubID,
-  databaseId: Schema.NullOr(Schema.Int),
-  number: Schema.Int,
-  title: Schema.String,
-  isDraft: Schema.Boolean,
+  fullDatabaseId: nullable(GitHubBigInt),
+  number: int,
+  title: str,
+  isDraft: bool,
   url: GitHubURI,
-  author: Schema.NullOr(Schema.Struct({
-    login: Schema.String
-  })),
-  body: Schema.optional(Schema.String),
-  labels: Schema.NullOr(Schema.Struct({
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-      name: Schema.String
-    }))))
-  })),
-  assignees: Schema.Struct({
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-      login: Schema.String
-    }))))
-  }),
-  headRefName: Schema.String,
-  baseRefName: Schema.String,
+  author: nullable(struct<{ readonly login: string }>({ login: str })),
+  body: opt(str),
+  labels: nullable(LabelConnectionSchema),
+  assignees: UserConnectionSchema,
+  headRefName: str,
+  baseRefName: str,
   mergeable: MergeableStateSchema,
   mergeStateStatus: MergeStateStatusSchema,
-  reviewDecision: Schema.NullOr(PullRequestReviewDecisionSchema),
-  additions: Schema.Int,
-  deletions: Schema.Int,
-  changedFiles: Schema.Int,
+  reviewDecision: nullable(PullRequestReviewDecisionSchema),
+  additions: int,
+  deletions: int,
+  changedFiles: int,
   createdAt: GitHubDateTime,
   updatedAt: GitHubDateTime,
-  mergedAt: Schema.NullOr(GitHubDateTime),
-  comments: Schema.optional(Schema.Struct({
-    totalCount: Schema.Int,
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(CommentNodeFieldsSchema)))
-  })),
-  reviews: Schema.NullOr(Schema.Struct({
-    totalCount: Schema.Int,
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-      author: Schema.NullOr(Schema.Struct({
-        login: Schema.String
-      })),
-      state: PullRequestReviewStateSchema,
-      body: Schema.String,
-      submittedAt: Schema.NullOr(GitHubDateTime)
-    }))))
-  })),
-  reviewRequests: Schema.NullOr(Schema.Struct({
-    totalCount: Schema.Int,
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-      requestedReviewer: Schema.NullOr(Schema.Union([
-        Schema.Struct({
-          __typename: Schema.Literal("User"),
-          login: Schema.String
-        }),
-        Schema.Struct({
-          __typename: Schema.Literal("Team"),
-          name: Schema.String
-        }),
-        Schema.Struct({ __typename: Schema.Literals(["Bot", "EnterpriseTeam", "Mannequin"]) }),
-        unknownTypenameMember(["User", "Team", "Bot", "EnterpriseTeam", "Mannequin"])
-      ]))
-    }))))
-  })),
-  reviewThreads: Schema.Struct({
-    totalCount: Schema.Int,
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(ReviewThreadFieldsSchema)))
-  }),
-  closingIssuesReferences: Schema.NullOr(Schema.Struct({
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(LinkedIssueFieldsSchema)))
-  })),
-  commits: Schema.Struct({
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-      commit: Schema.Struct({
-        oid: GitObjectID,
-        statusCheckRollup: Schema.NullOr(Schema.Struct({
-          state: StatusStateSchema,
-          contexts: Schema.Struct({
-            totalCount: Schema.Int,
-            checkRunCountsByState: Schema.NullOr(Schema.Array(Schema.Struct({
-              state: CheckRunStateSchema,
-              count: Schema.Int
-            }))),
-            statusContextCountsByState: Schema.NullOr(Schema.Array(Schema.Struct({
-              state: StatusStateSchema,
-              count: Schema.Int
-            }))),
-            pageInfo: PageInfoFieldsSchema,
-            nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Union([
-              CheckRunLiteFieldsSchema,
-              StatusContextFieldsSchema
-            ]))))
-          })
-        }))
-      })
-    }))))
-  })
-})
-export type PRCoreBaseFields = typeof PRCoreBaseFieldsSchema.Type
+  mergedAt: nullable(GitHubDateTime),
+  comments: opt(struct<{ readonly totalCount: number; readonly nodes?: ReadonlyArray<CommentNodeFields | null> | null | undefined }>({ totalCount: int, nodes: opt(nullable(list(nullable(CommentNodeFieldsSchema)))) })),
+  reviews: nullable(struct<{ readonly totalCount: number; readonly nodes: ReadonlyArray<PRCoreBaseReviewsNode | null> | null }>({ totalCount: int, nodes: nullable(list(nullable(PRCoreBaseReviewsNodeSchema))) })),
+  reviewRequests: nullable(ReviewRequestConnectionSchema),
+  reviewThreads: struct<{ readonly totalCount: number; readonly nodes: ReadonlyArray<ReviewThreadFields | null> | null }>({ totalCount: int, nodes: nullable(list(nullable(ReviewThreadFieldsSchema))) }),
+  closingIssuesReferences: nullable(struct<{ readonly nodes: ReadonlyArray<LinkedIssueFields | null> | null }>({ nodes: nullable(list(nullable(LinkedIssueFieldsSchema))) })),
+  commits: PRCoreBaseCommitsSchema
+}
+export const PRCoreBaseFieldsSchema: Schema.Decoder<PRCoreBaseFields> = struct(PRCoreBaseFieldsFields)
 
 /** GraphQL fragment `PRCoreFields` on `PullRequest`. */
-export const PRCoreFieldsSchema = Schema.Struct({
-  ...PRCoreBaseFieldsSchema.fields,
+export interface PRCoreFields extends PRCoreBaseFields {
+  readonly state: PullRequestState
+}
+export const PRCoreFieldsSchema: Schema.Decoder<PRCoreFields> = struct<PRCoreFields>({
+  ...PRCoreBaseFieldsFields,
   state: PullRequestStateSchema
 })
-export type PRCoreFields = typeof PRCoreFieldsSchema.Type
 
 /** GraphQL fragment `PRFileNodeFields` on `PullRequestChangedFile`. */
-export const PRFileNodeFieldsSchema = Schema.Struct({
-  path: Schema.String,
-  additions: Schema.Int,
-  deletions: Schema.Int,
+export interface PRFileNodeFields {
+  readonly path: string
+  readonly additions: number
+  readonly deletions: number
+  readonly changeType: PatchStatus
+}
+export const PRFileNodeFieldsSchema: Schema.Decoder<PRFileNodeFields> = struct<PRFileNodeFields>({
+  path: str,
+  additions: int,
+  deletions: int,
   changeType: PatchStatusSchema
 })
-export type PRFileNodeFields = typeof PRFileNodeFieldsSchema.Type
+
+/** Nested selection on GraphQL `GitActor`. */
+export interface PRCommitNodeAuthor {
+  readonly name: string | null
+  readonly user: { readonly login: string } | null
+}
+export const PRCommitNodeAuthorSchema: Schema.Decoder<PRCommitNodeAuthor> = struct<PRCommitNodeAuthor>({
+  name: nullable(str),
+  user: nullable(struct<{ readonly login: string }>({ login: str }))
+})
 
 /** GraphQL fragment `PRCommitNodeFields` on `Commit`. */
-export const PRCommitNodeFieldsSchema = Schema.Struct({
+export interface PRCommitNodeFields {
+  readonly oid: GitObjectID
+  readonly abbreviatedOid: string
+  readonly message: string
+  readonly authoredDate: GitHubDateTime
+  readonly committedDate: GitHubDateTime
+  readonly author: PRCommitNodeAuthor | null
+  readonly statusCheckRollup: { readonly state: StatusState } | null
+}
+export const PRCommitNodeFieldsSchema: Schema.Decoder<PRCommitNodeFields> = struct<PRCommitNodeFields>({
   oid: GitObjectID,
-  abbreviatedOid: Schema.String,
-  message: Schema.String,
+  abbreviatedOid: str,
+  message: str,
   authoredDate: GitHubDateTime,
   committedDate: GitHubDateTime,
-  author: Schema.NullOr(Schema.Struct({
-    name: Schema.NullOr(Schema.String),
-    user: Schema.NullOr(Schema.Struct({
-      login: Schema.String
-    }))
-  })),
-  statusCheckRollup: Schema.NullOr(Schema.Struct({
-    state: StatusStateSchema
-  }))
+  author: nullable(PRCommitNodeAuthorSchema),
+  statusCheckRollup: nullable(struct<{ readonly state: StatusState }>({ state: StatusStateSchema }))
 })
-export type PRCommitNodeFields = typeof PRCommitNodeFieldsSchema.Type
 
 // ============================================================================
 // 4. Operation Response Data Schemas
 // ============================================================================
 
 /** Response `data` schema for GraphQL query `GetViewer`. */
-export const GetViewerDataSchema = Schema.Struct({
-  viewer: Schema.Struct({
-    id: GitHubID,
-    login: Schema.String
-  }),
-  rateLimit: Schema.NullOr(RateLimitFieldsSchema)
+export interface GetViewerData {
+  readonly viewer: { readonly id: GitHubID; readonly login: string }
+  readonly rateLimit: RateLimitFields | null
+}
+export const GetViewerDataSchema: Schema.Decoder<GetViewerData> = struct<GetViewerData>({
+  viewer: struct<{ readonly id: GitHubID; readonly login: string }>({ id: GitHubID, login: str }),
+  rateLimit: nullable(RateLimitFieldsSchema)
 })
-export type GetViewerData = typeof GetViewerDataSchema.Type
+
+/** Nested selection on GraphQL `RateLimit`. */
+export interface GetAuthStatusRateLimit {
+  readonly remaining: number
+  readonly limit: number
+  readonly cost: number
+  readonly resetAt: GitHubDateTime
+}
+export const GetAuthStatusRateLimitSchema: Schema.Decoder<GetAuthStatusRateLimit> = struct<GetAuthStatusRateLimit>({
+  remaining: int,
+  limit: int,
+  cost: int,
+  resetAt: GitHubDateTime
+})
+
+/** Response `data` schema for GraphQL query `GetAuthStatus`. */
+export interface GetAuthStatusData {
+  readonly viewer: { readonly id: GitHubID; readonly login: string }
+  readonly rateLimit: GetAuthStatusRateLimit | null
+}
+export const GetAuthStatusDataSchema: Schema.Decoder<GetAuthStatusData> = struct<GetAuthStatusData>({
+  viewer: struct<{ readonly id: GitHubID; readonly login: string }>({ id: GitHubID, login: str }),
+  rateLimit: nullable(GetAuthStatusRateLimitSchema)
+})
+
+/** Nested selection on GraphQL `LabelConnection`. */
+export interface GetRepoMetaRepositoryLabels {
+  readonly nodes: ReadonlyArray<{ readonly id: GitHubID; readonly name: string } | null> | null
+}
+export const GetRepoMetaRepositoryLabelsSchema: Schema.Decoder<GetRepoMetaRepositoryLabels> = struct<GetRepoMetaRepositoryLabels>({
+  nodes: nullable(list(nullable(struct<{ readonly id: GitHubID; readonly name: string }>({ id: GitHubID, name: str }))))
+})
+
+/** Nested selection on GraphQL `Repository`. */
+export interface GetRepoMetaRepository {
+  readonly id: GitHubID
+  readonly nameWithOwner: string
+  readonly defaultBranchRef: { readonly name: string } | null
+  readonly labels: GetRepoMetaRepositoryLabels | null
+}
+export const GetRepoMetaRepositorySchema: Schema.Decoder<GetRepoMetaRepository> = struct<GetRepoMetaRepository>({
+  id: GitHubID,
+  nameWithOwner: str,
+  defaultBranchRef: nullable(struct<{ readonly name: string }>({ name: str })),
+  labels: nullable(GetRepoMetaRepositoryLabelsSchema)
+})
 
 /** Response `data` schema for GraphQL query `GetRepoMeta`. */
-export const GetRepoMetaDataSchema = Schema.Struct({
-  repository: Schema.NullOr(Schema.Struct({
-    id: GitHubID,
-    nameWithOwner: Schema.String,
-    defaultBranchRef: Schema.NullOr(Schema.Struct({
-      name: Schema.String
-    })),
-    labels: Schema.NullOr(Schema.Struct({
-      nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-        id: GitHubID,
-        name: Schema.String
-      }))))
-    }))
-  })),
-  rateLimit: Schema.NullOr(RateLimitFieldsSchema)
+export interface GetRepoMetaData {
+  readonly repository: GetRepoMetaRepository | null
+  readonly rateLimit: RateLimitFields | null
+}
+export const GetRepoMetaDataSchema: Schema.Decoder<GetRepoMetaData> = struct<GetRepoMetaData>({
+  repository: nullable(GetRepoMetaRepositorySchema),
+  rateLimit: nullable(RateLimitFieldsSchema)
 })
-export type GetRepoMetaData = typeof GetRepoMetaDataSchema.Type
+
+/** Nested selection on GraphQL `Issue`. */
+export interface LoadMapTreeRepositoryIssue extends IssueCoreFields {
+  readonly subIssues: SubIssuesConnectionFields
+}
+export const LoadMapTreeRepositoryIssueSchema: Schema.Decoder<LoadMapTreeRepositoryIssue> = struct<LoadMapTreeRepositoryIssue>({
+  ...IssueCoreFieldsFields,
+  subIssues: SubIssuesConnectionFieldsSchema
+})
 
 /** Response `data` schema for GraphQL query `LoadMapTree`. */
-export const LoadMapTreeDataSchema = Schema.Struct({
-  repository: Schema.NullOr(Schema.Struct({
-    issue: Schema.NullOr(Schema.Struct({
-      ...IssueCoreFieldsSchema.fields,
-      subIssues: Schema.Struct({
-        pageInfo: PageInfoFieldsSchema,
-        nodes: Schema.NullOr(Schema.Array(Schema.NullOr(IssueCoreFieldsSchema)))
-      })
-    }))
-  })),
-  rateLimit: Schema.NullOr(RateLimitFieldsSchema)
+export interface LoadMapTreeData {
+  readonly repository: { readonly issue: LoadMapTreeRepositoryIssue | null } | null
+  readonly rateLimit: RateLimitFields | null
+}
+export const LoadMapTreeDataSchema: Schema.Decoder<LoadMapTreeData> = struct<LoadMapTreeData>({
+  repository: nullable(struct<{ readonly issue: LoadMapTreeRepositoryIssue | null }>({ issue: nullable(LoadMapTreeRepositoryIssueSchema) })),
+  rateLimit: nullable(RateLimitFieldsSchema)
 })
-export type LoadMapTreeData = typeof LoadMapTreeDataSchema.Type
+
+/** Nested selection on GraphQL `Repository`. */
+export interface FetchSubIssuesPageRepository {
+  readonly issue: { readonly subIssues: SubIssuesConnectionFields } | null
+}
+export const FetchSubIssuesPageRepositorySchema: Schema.Decoder<FetchSubIssuesPageRepository> = struct<FetchSubIssuesPageRepository>({
+  issue: nullable(struct<{ readonly subIssues: SubIssuesConnectionFields }>({ subIssues: SubIssuesConnectionFieldsSchema }))
+})
 
 /** Response `data` schema for GraphQL query `FetchSubIssuesPage`. */
-export const FetchSubIssuesPageDataSchema = Schema.Struct({
-  repository: Schema.NullOr(Schema.Struct({
-    issue: Schema.NullOr(Schema.Struct({
-      subIssues: Schema.Struct({
-        pageInfo: PageInfoFieldsSchema,
-        nodes: Schema.NullOr(Schema.Array(Schema.NullOr(IssueCoreFieldsSchema)))
-      })
-    }))
-  })),
-  rateLimit: Schema.NullOr(RateLimitFieldsSchema)
+export interface FetchSubIssuesPageData {
+  readonly repository: FetchSubIssuesPageRepository | null
+  readonly rateLimit: RateLimitFields | null
+}
+export const FetchSubIssuesPageDataSchema: Schema.Decoder<FetchSubIssuesPageData> = struct<FetchSubIssuesPageData>({
+  repository: nullable(FetchSubIssuesPageRepositorySchema),
+  rateLimit: nullable(RateLimitFieldsSchema)
 })
-export type FetchSubIssuesPageData = typeof FetchSubIssuesPageDataSchema.Type
+
+/** Nested selection on GraphQL `Repository`. */
+export interface ListIssuesRepository {
+  readonly issues: { readonly pageInfo: PageInfoFields; readonly nodes: ReadonlyArray<IssueCoreFields | null> | null }
+}
+export const ListIssuesRepositorySchema: Schema.Decoder<ListIssuesRepository> = struct<ListIssuesRepository>({
+  issues: struct<{ readonly pageInfo: PageInfoFields; readonly nodes: ReadonlyArray<IssueCoreFields | null> | null }>({ pageInfo: PageInfoFieldsSchema, nodes: nullable(list(nullable(IssueCoreFieldsSchema))) })
+})
 
 /** Response `data` schema for GraphQL query `ListIssues`. */
-export const ListIssuesDataSchema = Schema.Struct({
-  repository: Schema.NullOr(Schema.Struct({
-    issues: Schema.Struct({
-      nodes: Schema.NullOr(Schema.Array(Schema.NullOr(IssueCoreFieldsSchema)))
-    })
-  })),
-  rateLimit: Schema.NullOr(RateLimitFieldsSchema)
+export interface ListIssuesData {
+  readonly repository: ListIssuesRepository | null
+  readonly rateLimit: RateLimitFields | null
+}
+export const ListIssuesDataSchema: Schema.Decoder<ListIssuesData> = struct<ListIssuesData>({
+  repository: nullable(ListIssuesRepositorySchema),
+  rateLimit: nullable(RateLimitFieldsSchema)
 })
-export type ListIssuesData = typeof ListIssuesDataSchema.Type
+
+/** Nested selection on GraphQL `PullRequestConnection`. */
+export interface ListPullRequestsRepositoryPullRequests {
+  readonly totalCount: number
+  readonly pageInfo: PageInfoFields
+  readonly nodes: ReadonlyArray<PRListFields | null> | null
+}
+export const ListPullRequestsRepositoryPullRequestsSchema: Schema.Decoder<ListPullRequestsRepositoryPullRequests> = struct<ListPullRequestsRepositoryPullRequests>({
+  totalCount: int,
+  pageInfo: PageInfoFieldsSchema,
+  nodes: nullable(list(nullable(PRListFieldsSchema)))
+})
 
 /** Response `data` schema for GraphQL query `ListPullRequests`. */
-export const ListPullRequestsDataSchema = Schema.Struct({
-  repository: Schema.NullOr(Schema.Struct({
-    pullRequests: Schema.Struct({
-      totalCount: Schema.Int,
-      pageInfo: PageInfoFieldsSchema,
-      nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PRListFieldsSchema)))
-    })
-  })),
-  rateLimit: Schema.NullOr(RateLimitFieldsSchema)
+export interface ListPullRequestsData {
+  readonly repository: { readonly pullRequests: ListPullRequestsRepositoryPullRequests } | null
+  readonly rateLimit: RateLimitFields | null
+}
+export const ListPullRequestsDataSchema: Schema.Decoder<ListPullRequestsData> = struct<ListPullRequestsData>({
+  repository: nullable(struct<{ readonly pullRequests: ListPullRequestsRepositoryPullRequests }>({ pullRequests: ListPullRequestsRepositoryPullRequestsSchema })),
+  rateLimit: nullable(RateLimitFieldsSchema)
 })
-export type ListPullRequestsData = typeof ListPullRequestsDataSchema.Type
+
+/** `PullRequest` branch of `SearchResultItem`. */
+export interface SearchPullRequestsPullRequest extends PRListFields {
+  readonly __typename: "PullRequest"
+}
+export const SearchPullRequestsPullRequestSchema: Schema.Decoder<SearchPullRequestsPullRequest> = struct<SearchPullRequestsPullRequest>({
+  __typename: lit("PullRequest"),
+  ...PRListFieldsFields
+})
+
+/** Uncovered concrete `SearchResultItem` variants. */
+export interface SearchPullRequestsOther {
+  readonly __typename: "App" | "Discussion" | "Issue" | "MarketplaceListing" | "Organization" | "Repository" | "User"
+}
+export const SearchPullRequestsOtherSchema: Schema.Decoder<SearchPullRequestsOther> = struct<SearchPullRequestsOther>({
+  __typename: lits(["App", "Discussion", "Issue", "MarketplaceListing", "Organization", "Repository", "User"])
+})
+
+/** Discriminated union on GraphQL `SearchResultItem`. */
+export type SearchPullRequestsSearchResultItem =
+  | SearchPullRequestsPullRequest
+  | SearchPullRequestsOther
+  | UnknownTypename
+export const SearchPullRequestsSearchResultItemSchema: Schema.Decoder<SearchPullRequestsSearchResultItem> = unionOf<SearchPullRequestsSearchResultItem>()([
+  SearchPullRequestsPullRequestSchema,
+  SearchPullRequestsOtherSchema,
+  unknownTypenameMember(["PullRequest", "App", "Discussion", "Issue", "MarketplaceListing", "Organization", "Repository", "User"])
+])
+
+/** Nested selection on GraphQL `SearchResultItemConnection`. */
+export interface SearchPullRequestsSearch {
+  readonly issueCount: number
+  readonly pageInfo: PageInfoFields
+  readonly nodes: ReadonlyArray<SearchPullRequestsSearchResultItem | null> | null
+}
+export const SearchPullRequestsSearchSchema: Schema.Decoder<SearchPullRequestsSearch> = struct<SearchPullRequestsSearch>({
+  issueCount: int,
+  pageInfo: PageInfoFieldsSchema,
+  nodes: nullable(list(nullable(SearchPullRequestsSearchResultItemSchema)))
+})
+
+/** Response `data` schema for GraphQL query `SearchPullRequests`. */
+export interface SearchPullRequestsData {
+  readonly search: SearchPullRequestsSearch
+  readonly rateLimit: RateLimitFields | null
+}
+export const SearchPullRequestsDataSchema: Schema.Decoder<SearchPullRequestsData> = struct<SearchPullRequestsData>({
+  search: SearchPullRequestsSearchSchema,
+  rateLimit: nullable(RateLimitFieldsSchema)
+})
+
+/** `Issue` branch of `IssueOrPullRequest`. */
+export interface GetItemIssue extends IssueCoreFields {
+  readonly __typename: "Issue"
+}
+export const GetItemIssueSchema: Schema.Decoder<GetItemIssue> = struct<GetItemIssue>({
+  __typename: lit("Issue"),
+  ...IssueCoreFieldsFields
+})
+
+/** `PullRequest` branch of `IssueOrPullRequest`. */
+export interface GetItemPullRequest extends PRCoreBaseFields {
+  readonly __typename: "PullRequest"
+  readonly prState: PullRequestState
+}
+export const GetItemPullRequestSchema: Schema.Decoder<GetItemPullRequest> = struct<GetItemPullRequest>({
+  __typename: lit("PullRequest"),
+  ...PRCoreBaseFieldsFields,
+  prState: PullRequestStateSchema
+})
+
+/** Discriminated union on GraphQL `IssueOrPullRequest`. */
+export type GetItemIssueOrPullRequest =
+  | GetItemIssue
+  | GetItemPullRequest
+  | UnknownTypename
+export const GetItemIssueOrPullRequestSchema: Schema.Decoder<GetItemIssueOrPullRequest> = unionOf<GetItemIssueOrPullRequest>()([
+  GetItemIssueSchema,
+  GetItemPullRequestSchema,
+  unknownTypenameMember(["Issue", "PullRequest"])
+])
 
 /** Response `data` schema for GraphQL query `GetItem`. */
-export const GetItemDataSchema = Schema.Struct({
-  repository: Schema.NullOr(Schema.Struct({
-    issueOrPullRequest: Schema.NullOr(Schema.Union([
-      Schema.Struct({
-        __typename: Schema.Literal("Issue"),
-        ...IssueCoreFieldsSchema.fields
-      }),
-      Schema.Struct({
-        __typename: Schema.Literal("PullRequest"),
-        ...PRCoreBaseFieldsSchema.fields,
-        prState: PullRequestStateSchema
-      })
-    ]))
-  })),
-  rateLimit: Schema.NullOr(RateLimitFieldsSchema)
+export interface GetItemData {
+  readonly repository: { readonly issueOrPullRequest: GetItemIssueOrPullRequest | null } | null
+  readonly rateLimit: RateLimitFields | null
+}
+export const GetItemDataSchema: Schema.Decoder<GetItemData> = struct<GetItemData>({
+  repository: nullable(struct<{ readonly issueOrPullRequest: GetItemIssueOrPullRequest | null }>({ issueOrPullRequest: nullable(GetItemIssueOrPullRequestSchema) })),
+  rateLimit: nullable(RateLimitFieldsSchema)
 })
-export type GetItemData = typeof GetItemDataSchema.Type
+
+/** Nested selection on GraphQL `IssueCommentConnection`. */
+export interface GetSyncTargetIssueComments {
+  readonly totalCount: number
+  readonly pageInfo: PageInfoFields
+  readonly nodes: ReadonlyArray<SyncCommentNodeFields | null> | null
+}
+export const GetSyncTargetIssueCommentsSchema: Schema.Decoder<GetSyncTargetIssueComments> = struct<GetSyncTargetIssueComments>({
+  totalCount: int,
+  pageInfo: PageInfoFieldsSchema,
+  nodes: nullable(list(nullable(SyncCommentNodeFieldsSchema)))
+})
+
+/** `Issue` branch of `IssueOrPullRequest`. */
+export interface GetSyncTargetIssue {
+  readonly __typename: "Issue"
+  readonly id: GitHubID
+  readonly number: number
+  readonly url: GitHubURI
+  readonly body?: string | undefined
+  readonly comments?: GetSyncTargetIssueComments | undefined
+}
+export const GetSyncTargetIssueSchema: Schema.Decoder<GetSyncTargetIssue> = struct<GetSyncTargetIssue>({
+  __typename: lit("Issue"),
+  id: GitHubID,
+  number: int,
+  url: GitHubURI,
+  body: opt(str),
+  comments: opt(GetSyncTargetIssueCommentsSchema)
+})
+
+/** `PullRequest` branch of `IssueOrPullRequest`. */
+export interface GetSyncTargetPullRequest {
+  readonly __typename: "PullRequest"
+  readonly id: GitHubID
+  readonly number: number
+  readonly url: GitHubURI
+  readonly body?: string | undefined
+  readonly comments?: GetSyncTargetIssueComments | undefined
+}
+export const GetSyncTargetPullRequestSchema: Schema.Decoder<GetSyncTargetPullRequest> = struct<GetSyncTargetPullRequest>({
+  __typename: lit("PullRequest"),
+  id: GitHubID,
+  number: int,
+  url: GitHubURI,
+  body: opt(str),
+  comments: opt(GetSyncTargetIssueCommentsSchema)
+})
+
+/** Discriminated union on GraphQL `IssueOrPullRequest`. */
+export type GetSyncTargetIssueOrPullRequest =
+  | GetSyncTargetIssue
+  | GetSyncTargetPullRequest
+  | UnknownTypename
+export const GetSyncTargetIssueOrPullRequestSchema: Schema.Decoder<GetSyncTargetIssueOrPullRequest> = unionOf<GetSyncTargetIssueOrPullRequest>()([
+  GetSyncTargetIssueSchema,
+  GetSyncTargetPullRequestSchema,
+  unknownTypenameMember(["Issue", "PullRequest"])
+])
+
+/** Response `data` schema for GraphQL query `GetSyncTarget`. */
+export interface GetSyncTargetData {
+  readonly repository: { readonly issueOrPullRequest: GetSyncTargetIssueOrPullRequest | null } | null
+  readonly rateLimit: RateLimitFields | null
+}
+export const GetSyncTargetDataSchema: Schema.Decoder<GetSyncTargetData> = struct<GetSyncTargetData>({
+  repository: nullable(struct<{ readonly issueOrPullRequest: GetSyncTargetIssueOrPullRequest | null }>({ issueOrPullRequest: nullable(GetSyncTargetIssueOrPullRequestSchema) })),
+  rateLimit: nullable(RateLimitFieldsSchema)
+})
+
+/** `Issue` branch of `IssueOrPullRequest`. */
+export interface FetchSyncCommentsTailIssue {
+  readonly __typename: "Issue"
+  readonly comments: { readonly pageInfo: PageInfoFields; readonly nodes: ReadonlyArray<SyncCommentNodeFields | null> | null }
+}
+export const FetchSyncCommentsTailIssueSchema: Schema.Decoder<FetchSyncCommentsTailIssue> = struct<FetchSyncCommentsTailIssue>({
+  __typename: lit("Issue"),
+  comments: struct<{ readonly pageInfo: PageInfoFields; readonly nodes: ReadonlyArray<SyncCommentNodeFields | null> | null }>({ pageInfo: PageInfoFieldsSchema, nodes: nullable(list(nullable(SyncCommentNodeFieldsSchema))) })
+})
+
+/** `PullRequest` branch of `IssueOrPullRequest`. */
+export interface FetchSyncCommentsTailPullRequest {
+  readonly __typename: "PullRequest"
+  readonly comments: { readonly pageInfo: PageInfoFields; readonly nodes: ReadonlyArray<SyncCommentNodeFields | null> | null }
+}
+export const FetchSyncCommentsTailPullRequestSchema: Schema.Decoder<FetchSyncCommentsTailPullRequest> = struct<FetchSyncCommentsTailPullRequest>({
+  __typename: lit("PullRequest"),
+  comments: struct<{ readonly pageInfo: PageInfoFields; readonly nodes: ReadonlyArray<SyncCommentNodeFields | null> | null }>({ pageInfo: PageInfoFieldsSchema, nodes: nullable(list(nullable(SyncCommentNodeFieldsSchema))) })
+})
+
+/** Discriminated union on GraphQL `IssueOrPullRequest`. */
+export type FetchSyncCommentsTailIssueOrPullRequest =
+  | FetchSyncCommentsTailIssue
+  | FetchSyncCommentsTailPullRequest
+  | UnknownTypename
+export const FetchSyncCommentsTailIssueOrPullRequestSchema: Schema.Decoder<FetchSyncCommentsTailIssueOrPullRequest> = unionOf<FetchSyncCommentsTailIssueOrPullRequest>()([
+  FetchSyncCommentsTailIssueSchema,
+  FetchSyncCommentsTailPullRequestSchema,
+  unknownTypenameMember(["Issue", "PullRequest"])
+])
+
+/** Response `data` schema for GraphQL query `FetchSyncCommentsTail`. */
+export interface FetchSyncCommentsTailData {
+  readonly repository: { readonly issueOrPullRequest: FetchSyncCommentsTailIssueOrPullRequest | null } | null
+  readonly rateLimit: RateLimitFields | null
+}
+export const FetchSyncCommentsTailDataSchema: Schema.Decoder<FetchSyncCommentsTailData> = struct<FetchSyncCommentsTailData>({
+  repository: nullable(struct<{ readonly issueOrPullRequest: FetchSyncCommentsTailIssueOrPullRequest | null }>({ issueOrPullRequest: nullable(FetchSyncCommentsTailIssueOrPullRequestSchema) })),
+  rateLimit: nullable(RateLimitFieldsSchema)
+})
+
+/** Nested selection on GraphQL `Repository`. */
+export interface SearchItemsIssueRepository {
+  readonly owner: { readonly login: string }
+  readonly name: string
+}
+export const SearchItemsIssueRepositorySchema: Schema.Decoder<SearchItemsIssueRepository> = struct<SearchItemsIssueRepository>({
+  owner: struct<{ readonly login: string }>({ login: str }),
+  name: str
+})
+
+/** `Issue` branch of `SearchResultItem`. */
+export interface SearchItemsIssue extends IssueCoreFields {
+  readonly __typename: "Issue"
+  readonly repository: SearchItemsIssueRepository
+}
+export const SearchItemsIssueSchema: Schema.Decoder<SearchItemsIssue> = struct<SearchItemsIssue>({
+  __typename: lit("Issue"),
+  ...IssueCoreFieldsFields,
+  repository: SearchItemsIssueRepositorySchema
+})
+
+/** `PullRequest` branch of `SearchResultItem`. */
+export interface SearchItemsPullRequest extends PRListBaseFields {
+  readonly __typename: "PullRequest"
+  readonly repository: SearchItemsIssueRepository
+  readonly prState: PullRequestState
+}
+export const SearchItemsPullRequestSchema: Schema.Decoder<SearchItemsPullRequest> = struct<SearchItemsPullRequest>({
+  __typename: lit("PullRequest"),
+  ...PRListBaseFieldsFields,
+  repository: SearchItemsIssueRepositorySchema,
+  prState: PullRequestStateSchema
+})
+
+/** Uncovered concrete `SearchResultItem` variants. */
+export interface SearchItemsOther {
+  readonly __typename: "App" | "Discussion" | "MarketplaceListing" | "Organization" | "Repository" | "User"
+}
+export const SearchItemsOtherSchema: Schema.Decoder<SearchItemsOther> = struct<SearchItemsOther>({
+  __typename: lits(["App", "Discussion", "MarketplaceListing", "Organization", "Repository", "User"])
+})
+
+/** Discriminated union on GraphQL `SearchResultItem`. */
+export type SearchItemsSearchResultItem =
+  | SearchItemsIssue
+  | SearchItemsPullRequest
+  | SearchItemsOther
+  | UnknownTypename
+export const SearchItemsSearchResultItemSchema: Schema.Decoder<SearchItemsSearchResultItem> = unionOf<SearchItemsSearchResultItem>()([
+  SearchItemsIssueSchema,
+  SearchItemsPullRequestSchema,
+  SearchItemsOtherSchema,
+  unknownTypenameMember(["Issue", "PullRequest", "App", "Discussion", "MarketplaceListing", "Organization", "Repository", "User"])
+])
+
+/** Nested selection on GraphQL `SearchResultItemConnection`. */
+export interface SearchItemsSearch {
+  readonly issueCount: number
+  readonly pageInfo: PageInfoFields
+  readonly nodes: ReadonlyArray<SearchItemsSearchResultItem | null> | null
+}
+export const SearchItemsSearchSchema: Schema.Decoder<SearchItemsSearch> = struct<SearchItemsSearch>({
+  issueCount: int,
+  pageInfo: PageInfoFieldsSchema,
+  nodes: nullable(list(nullable(SearchItemsSearchResultItemSchema)))
+})
 
 /** Response `data` schema for GraphQL query `SearchItems`. */
-export const SearchItemsDataSchema = Schema.Struct({
-  search: Schema.Struct({
-    issueCount: Schema.Int,
-    pageInfo: PageInfoFieldsSchema,
-    nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Union([
-      Schema.Struct({
-        __typename: Schema.Literal("Issue"),
-        ...IssueCoreFieldsSchema.fields,
-        repository: Schema.Struct({
-          owner: Schema.Struct({
-            login: Schema.String
-          }),
-          name: Schema.String
-        })
-      }),
-      Schema.Struct({
-        __typename: Schema.Literal("PullRequest"),
-        ...PRListBaseFieldsSchema.fields,
-        repository: Schema.Struct({
-          owner: Schema.Struct({
-            login: Schema.String
-          }),
-          name: Schema.String
-        }),
-        prState: PullRequestStateSchema
-      }),
-      Schema.Struct({ __typename: Schema.Literals(["App", "Discussion", "MarketplaceListing", "Organization", "Repository", "User"]) }),
-      unknownTypenameMember(["Issue", "PullRequest", "App", "Discussion", "MarketplaceListing", "Organization", "Repository", "User"])
-    ]))))
-  }),
-  rateLimit: Schema.NullOr(RateLimitFieldsSchema)
+export interface SearchItemsData {
+  readonly search: SearchItemsSearch
+  readonly rateLimit: RateLimitFields | null
+}
+export const SearchItemsDataSchema: Schema.Decoder<SearchItemsData> = struct<SearchItemsData>({
+  search: SearchItemsSearchSchema,
+  rateLimit: nullable(RateLimitFieldsSchema)
 })
-export type SearchItemsData = typeof SearchItemsDataSchema.Type
+
+/** Nested selection on GraphQL `IssueCommentConnection`. */
+export interface GetCommentsIssueComments {
+  readonly totalCount: number
+  readonly pageInfo: PageInfoFields
+  readonly nodes: ReadonlyArray<CommentNodeFields | null> | null
+}
+export const GetCommentsIssueCommentsSchema: Schema.Decoder<GetCommentsIssueComments> = struct<GetCommentsIssueComments>({
+  totalCount: int,
+  pageInfo: PageInfoFieldsSchema,
+  nodes: nullable(list(nullable(CommentNodeFieldsSchema)))
+})
+
+/** `Issue` branch of `IssueOrPullRequest`. */
+export interface GetCommentsIssue {
+  readonly __typename: "Issue"
+  readonly title: string
+  readonly url: GitHubURI
+  readonly comments: GetCommentsIssueComments
+}
+export const GetCommentsIssueSchema: Schema.Decoder<GetCommentsIssue> = struct<GetCommentsIssue>({
+  __typename: lit("Issue"),
+  title: str,
+  url: GitHubURI,
+  comments: GetCommentsIssueCommentsSchema
+})
+
+/** `PullRequest` branch of `IssueOrPullRequest`. */
+export interface GetCommentsPullRequest {
+  readonly __typename: "PullRequest"
+  readonly title: string
+  readonly url: GitHubURI
+  readonly comments: GetCommentsIssueComments
+}
+export const GetCommentsPullRequestSchema: Schema.Decoder<GetCommentsPullRequest> = struct<GetCommentsPullRequest>({
+  __typename: lit("PullRequest"),
+  title: str,
+  url: GitHubURI,
+  comments: GetCommentsIssueCommentsSchema
+})
+
+/** Discriminated union on GraphQL `IssueOrPullRequest`. */
+export type GetCommentsIssueOrPullRequest =
+  | GetCommentsIssue
+  | GetCommentsPullRequest
+  | UnknownTypename
+export const GetCommentsIssueOrPullRequestSchema: Schema.Decoder<GetCommentsIssueOrPullRequest> = unionOf<GetCommentsIssueOrPullRequest>()([
+  GetCommentsIssueSchema,
+  GetCommentsPullRequestSchema,
+  unknownTypenameMember(["Issue", "PullRequest"])
+])
 
 /** Response `data` schema for GraphQL query `GetComments`. */
-export const GetCommentsDataSchema = Schema.Struct({
-  repository: Schema.NullOr(Schema.Struct({
-    issueOrPullRequest: Schema.NullOr(Schema.Union([
-      Schema.Struct({
-        __typename: Schema.Literal("Issue"),
-        title: Schema.String,
-        url: GitHubURI,
-        comments: Schema.Struct({
-          totalCount: Schema.Int,
-          pageInfo: PageInfoFieldsSchema,
-          nodes: Schema.NullOr(Schema.Array(Schema.NullOr(CommentNodeFieldsSchema)))
-        })
-      }),
-      Schema.Struct({
-        __typename: Schema.Literal("PullRequest"),
-        title: Schema.String,
-        url: GitHubURI,
-        comments: Schema.Struct({
-          totalCount: Schema.Int,
-          pageInfo: PageInfoFieldsSchema,
-          nodes: Schema.NullOr(Schema.Array(Schema.NullOr(CommentNodeFieldsSchema)))
-        })
-      })
-    ]))
-  })),
-  rateLimit: Schema.NullOr(RateLimitFieldsSchema)
+export interface GetCommentsData {
+  readonly repository: { readonly issueOrPullRequest: GetCommentsIssueOrPullRequest | null } | null
+  readonly rateLimit: RateLimitFields | null
+}
+export const GetCommentsDataSchema: Schema.Decoder<GetCommentsData> = struct<GetCommentsData>({
+  repository: nullable(struct<{ readonly issueOrPullRequest: GetCommentsIssueOrPullRequest | null }>({ issueOrPullRequest: nullable(GetCommentsIssueOrPullRequestSchema) })),
+  rateLimit: nullable(RateLimitFieldsSchema)
 })
-export type GetCommentsData = typeof GetCommentsDataSchema.Type
+
+/** Nested selection on GraphQL `Commit`. */
+export interface GetPRChecksRepositoryPullRequestCommitNode {
+  readonly oid: GitObjectID
+  readonly statusCheckRollup: { readonly state: StatusState; readonly contexts: StatusCheckRollupContextsDetailedFields } | null
+}
+export const GetPRChecksRepositoryPullRequestCommitNodeSchema: Schema.Decoder<GetPRChecksRepositoryPullRequestCommitNode> = struct<GetPRChecksRepositoryPullRequestCommitNode>({
+  oid: GitObjectID,
+  statusCheckRollup: nullable(struct<{ readonly state: StatusState; readonly contexts: StatusCheckRollupContextsDetailedFields }>({ state: StatusStateSchema, contexts: StatusCheckRollupContextsDetailedFieldsSchema }))
+})
+
+/** Nested selection on GraphQL `PullRequestCommitConnection`. */
+export interface GetPRChecksRepositoryPullRequestCommits {
+  readonly nodes: ReadonlyArray<{ readonly commit: GetPRChecksRepositoryPullRequestCommitNode } | null> | null
+}
+export const GetPRChecksRepositoryPullRequestCommitsSchema: Schema.Decoder<GetPRChecksRepositoryPullRequestCommits> = struct<GetPRChecksRepositoryPullRequestCommits>({
+  nodes: nullable(list(nullable(struct<{ readonly commit: GetPRChecksRepositoryPullRequestCommitNode }>({ commit: GetPRChecksRepositoryPullRequestCommitNodeSchema }))))
+})
+
+/** Nested selection on GraphQL `PullRequest`. */
+export interface GetPRChecksRepositoryPullRequest {
+  readonly number: number
+  readonly title: string
+  readonly url: GitHubURI
+  readonly commits: GetPRChecksRepositoryPullRequestCommits
+}
+export const GetPRChecksRepositoryPullRequestSchema: Schema.Decoder<GetPRChecksRepositoryPullRequest> = struct<GetPRChecksRepositoryPullRequest>({
+  number: int,
+  title: str,
+  url: GitHubURI,
+  commits: GetPRChecksRepositoryPullRequestCommitsSchema
+})
 
 /** Response `data` schema for GraphQL query `GetPRChecks`. */
-export const GetPRChecksDataSchema = Schema.Struct({
-  repository: Schema.NullOr(Schema.Struct({
-    pullRequest: Schema.NullOr(Schema.Struct({
-      number: Schema.Int,
-      title: Schema.String,
-      url: GitHubURI,
-      commits: Schema.Struct({
-        nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-          commit: Schema.Struct({
-            oid: GitObjectID,
-            statusCheckRollup: Schema.NullOr(Schema.Struct({
-              state: StatusStateSchema,
-              contexts: Schema.Struct({
-                totalCount: Schema.Int,
-                checkRunCountsByState: Schema.NullOr(Schema.Array(Schema.Struct({
-                  state: CheckRunStateSchema,
-                  count: Schema.Int
-                }))),
-                statusContextCountsByState: Schema.NullOr(Schema.Array(Schema.Struct({
-                  state: StatusStateSchema,
-                  count: Schema.Int
-                }))),
-                pageInfo: PageInfoFieldsSchema,
-                nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Union([
-                  CheckRunDetailedFieldsSchema,
-                  StatusContextFieldsSchema
-                ]))))
-              })
-            }))
-          })
-        }))))
-      })
-    }))
-  })),
-  rateLimit: Schema.NullOr(RateLimitFieldsSchema)
+export interface GetPRChecksData {
+  readonly repository: { readonly pullRequest: GetPRChecksRepositoryPullRequest | null } | null
+  readonly rateLimit: RateLimitFields | null
+}
+export const GetPRChecksDataSchema: Schema.Decoder<GetPRChecksData> = struct<GetPRChecksData>({
+  repository: nullable(struct<{ readonly pullRequest: GetPRChecksRepositoryPullRequest | null }>({ pullRequest: nullable(GetPRChecksRepositoryPullRequestSchema) })),
+  rateLimit: nullable(RateLimitFieldsSchema)
 })
-export type GetPRChecksData = typeof GetPRChecksDataSchema.Type
+
+/** `Commit` branch of `GitObject`. */
+export interface GetBranchChecksCommit {
+  readonly __typename: "Commit"
+  readonly oid: GitObjectID
+  readonly statusCheckRollup: { readonly state: StatusState; readonly contexts: StatusCheckRollupContextsDetailedFields } | null
+}
+export const GetBranchChecksCommitSchema: Schema.Decoder<GetBranchChecksCommit> = struct<GetBranchChecksCommit>({
+  __typename: lit("Commit"),
+  oid: GitObjectID,
+  statusCheckRollup: nullable(struct<{ readonly state: StatusState; readonly contexts: StatusCheckRollupContextsDetailedFields }>({ state: StatusStateSchema, contexts: StatusCheckRollupContextsDetailedFieldsSchema }))
+})
+
+/** Uncovered concrete `GitObject` variants. */
+export interface GetBranchChecksOther {
+  readonly __typename: "Blob" | "Tag" | "Tree"
+}
+export const GetBranchChecksOtherSchema: Schema.Decoder<GetBranchChecksOther> = struct<GetBranchChecksOther>({
+  __typename: lits(["Blob", "Tag", "Tree"])
+})
+
+/** Discriminated union on GraphQL `GitObject`. */
+export type GetBranchChecksGitObject =
+  | GetBranchChecksCommit
+  | GetBranchChecksOther
+  | UnknownTypename
+export const GetBranchChecksGitObjectSchema: Schema.Decoder<GetBranchChecksGitObject> = unionOf<GetBranchChecksGitObject>()([
+  GetBranchChecksCommitSchema,
+  GetBranchChecksOtherSchema,
+  unknownTypenameMember(["Commit", "Blob", "Tag", "Tree"])
+])
+
+/** Nested selection on GraphQL `Repository`. */
+export interface GetBranchChecksRepository {
+  readonly ref: { readonly target: GetBranchChecksGitObject | null } | null
+}
+export const GetBranchChecksRepositorySchema: Schema.Decoder<GetBranchChecksRepository> = struct<GetBranchChecksRepository>({
+  ref: nullable(struct<{ readonly target: GetBranchChecksGitObject | null }>({ target: nullable(GetBranchChecksGitObjectSchema) }))
+})
 
 /** Response `data` schema for GraphQL query `GetBranchChecks`. */
-export const GetBranchChecksDataSchema = Schema.Struct({
-  repository: Schema.NullOr(Schema.Struct({
-    ref: Schema.NullOr(Schema.Struct({
-      target: Schema.NullOr(Schema.Union([
-        Schema.Struct({
-          __typename: Schema.Literal("Commit"),
-          oid: GitObjectID,
-          statusCheckRollup: Schema.NullOr(Schema.Struct({
-            state: StatusStateSchema,
-            contexts: Schema.Struct({
-              totalCount: Schema.Int,
-              checkRunCountsByState: Schema.NullOr(Schema.Array(Schema.Struct({
-                state: CheckRunStateSchema,
-                count: Schema.Int
-              }))),
-              statusContextCountsByState: Schema.NullOr(Schema.Array(Schema.Struct({
-                state: StatusStateSchema,
-                count: Schema.Int
-              }))),
-              pageInfo: PageInfoFieldsSchema,
-              nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Union([
-                CheckRunDetailedFieldsSchema,
-                StatusContextFieldsSchema
-              ]))))
-            })
-          }))
-        }),
-        Schema.Struct({ __typename: Schema.Literals(["Blob", "Tag", "Tree"]) }),
-        unknownTypenameMember(["Commit", "Blob", "Tag", "Tree"])
-      ]))
-    }))
-  })),
-  rateLimit: Schema.NullOr(RateLimitFieldsSchema)
+export interface GetBranchChecksData {
+  readonly repository: GetBranchChecksRepository | null
+  readonly rateLimit: RateLimitFields | null
+}
+export const GetBranchChecksDataSchema: Schema.Decoder<GetBranchChecksData> = struct<GetBranchChecksData>({
+  repository: nullable(GetBranchChecksRepositorySchema),
+  rateLimit: nullable(RateLimitFieldsSchema)
 })
-export type GetBranchChecksData = typeof GetBranchChecksDataSchema.Type
+
+/** Nested selection on GraphQL `PullRequestChangedFileConnection`. */
+export interface GetPRFilesRepositoryPullRequestFiles {
+  readonly totalCount: number
+  readonly pageInfo: PageInfoFields
+  readonly nodes: ReadonlyArray<PRFileNodeFields | null> | null
+}
+export const GetPRFilesRepositoryPullRequestFilesSchema: Schema.Decoder<GetPRFilesRepositoryPullRequestFiles> = struct<GetPRFilesRepositoryPullRequestFiles>({
+  totalCount: int,
+  pageInfo: PageInfoFieldsSchema,
+  nodes: nullable(list(nullable(PRFileNodeFieldsSchema)))
+})
+
+/** Nested selection on GraphQL `Repository`. */
+export interface GetPRFilesRepository {
+  readonly pullRequest: { readonly title: string; readonly files: GetPRFilesRepositoryPullRequestFiles | null } | null
+}
+export const GetPRFilesRepositorySchema: Schema.Decoder<GetPRFilesRepository> = struct<GetPRFilesRepository>({
+  pullRequest: nullable(struct<{ readonly title: string; readonly files: GetPRFilesRepositoryPullRequestFiles | null }>({ title: str, files: nullable(GetPRFilesRepositoryPullRequestFilesSchema) }))
+})
 
 /** Response `data` schema for GraphQL query `GetPRFiles`. */
-export const GetPRFilesDataSchema = Schema.Struct({
-  repository: Schema.NullOr(Schema.Struct({
-    pullRequest: Schema.NullOr(Schema.Struct({
-      title: Schema.String,
-      files: Schema.NullOr(Schema.Struct({
-        totalCount: Schema.Int,
-        pageInfo: PageInfoFieldsSchema,
-        nodes: Schema.NullOr(Schema.Array(Schema.NullOr(PRFileNodeFieldsSchema)))
-      }))
-    }))
-  })),
-  rateLimit: Schema.NullOr(RateLimitFieldsSchema)
+export interface GetPRFilesData {
+  readonly repository: GetPRFilesRepository | null
+  readonly rateLimit: RateLimitFields | null
+}
+export const GetPRFilesDataSchema: Schema.Decoder<GetPRFilesData> = struct<GetPRFilesData>({
+  repository: nullable(GetPRFilesRepositorySchema),
+  rateLimit: nullable(RateLimitFieldsSchema)
 })
-export type GetPRFilesData = typeof GetPRFilesDataSchema.Type
+
+/** Nested selection on GraphQL `PullRequestCommitConnection`. */
+export interface GetPRCommitsRepositoryPullRequestCommits {
+  readonly totalCount: number
+  readonly pageInfo: PageInfoFields
+  readonly nodes: ReadonlyArray<{ readonly commit: PRCommitNodeFields } | null> | null
+}
+export const GetPRCommitsRepositoryPullRequestCommitsSchema: Schema.Decoder<GetPRCommitsRepositoryPullRequestCommits> = struct<GetPRCommitsRepositoryPullRequestCommits>({
+  totalCount: int,
+  pageInfo: PageInfoFieldsSchema,
+  nodes: nullable(list(nullable(struct<{ readonly commit: PRCommitNodeFields }>({ commit: PRCommitNodeFieldsSchema }))))
+})
+
+/** Nested selection on GraphQL `Repository`. */
+export interface GetPRCommitsRepository {
+  readonly pullRequest: { readonly title: string; readonly commits: GetPRCommitsRepositoryPullRequestCommits } | null
+}
+export const GetPRCommitsRepositorySchema: Schema.Decoder<GetPRCommitsRepository> = struct<GetPRCommitsRepository>({
+  pullRequest: nullable(struct<{ readonly title: string; readonly commits: GetPRCommitsRepositoryPullRequestCommits }>({ title: str, commits: GetPRCommitsRepositoryPullRequestCommitsSchema }))
+})
 
 /** Response `data` schema for GraphQL query `GetPRCommits`. */
-export const GetPRCommitsDataSchema = Schema.Struct({
-  repository: Schema.NullOr(Schema.Struct({
-    pullRequest: Schema.NullOr(Schema.Struct({
-      title: Schema.String,
-      commits: Schema.Struct({
-        totalCount: Schema.Int,
-        pageInfo: PageInfoFieldsSchema,
-        nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-          commit: PRCommitNodeFieldsSchema
-        }))))
-      })
-    }))
-  })),
-  rateLimit: Schema.NullOr(RateLimitFieldsSchema)
+export interface GetPRCommitsData {
+  readonly repository: GetPRCommitsRepository | null
+  readonly rateLimit: RateLimitFields | null
+}
+export const GetPRCommitsDataSchema: Schema.Decoder<GetPRCommitsData> = struct<GetPRCommitsData>({
+  repository: nullable(GetPRCommitsRepositorySchema),
+  rateLimit: nullable(RateLimitFieldsSchema)
 })
-export type GetPRCommitsData = typeof GetPRCommitsDataSchema.Type
+
+/** Nested selection on GraphQL `CreateLabelPayload`. */
+export interface CreateLabelPayload {
+  readonly label: { readonly id: GitHubID; readonly name: string } | null
+}
+export const CreateLabelPayloadSchema: Schema.Decoder<CreateLabelPayload> = struct<CreateLabelPayload>({
+  label: nullable(struct<{ readonly id: GitHubID; readonly name: string }>({ id: GitHubID, name: str }))
+})
 
 /** Response `data` schema for GraphQL mutation `CreateLabel`. */
-export const CreateLabelDataSchema = Schema.Struct({
-  createLabel: Schema.NullOr(Schema.Struct({
-    label: Schema.NullOr(Schema.Struct({
-      id: GitHubID,
-      name: Schema.String
-    }))
-  }))
+export interface CreateLabelData {
+  readonly createLabel: CreateLabelPayload | null
+}
+export const CreateLabelDataSchema: Schema.Decoder<CreateLabelData> = struct<CreateLabelData>({
+  createLabel: nullable(CreateLabelPayloadSchema)
 })
-export type CreateLabelData = typeof CreateLabelDataSchema.Type
+
+/** Nested selection on GraphQL `Issue`. */
+export interface CreateIssuePayloadIssue {
+  readonly id: GitHubID
+  readonly number: number
+  readonly title: string
+  readonly url: GitHubURI
+}
+export const CreateIssuePayloadIssueSchema: Schema.Decoder<CreateIssuePayloadIssue> = struct<CreateIssuePayloadIssue>({
+  id: GitHubID,
+  number: int,
+  title: str,
+  url: GitHubURI
+})
 
 /** Response `data` schema for GraphQL mutation `CreateIssue`. */
-export const CreateIssueDataSchema = Schema.Struct({
-  createIssue: Schema.NullOr(Schema.Struct({
-    issue: Schema.NullOr(Schema.Struct({
-      id: GitHubID,
-      number: Schema.Int,
-      title: Schema.String,
-      url: GitHubURI
-    }))
-  }))
+export interface CreateIssueData {
+  readonly createIssue: { readonly issue: CreateIssuePayloadIssue | null } | null
+}
+export const CreateIssueDataSchema: Schema.Decoder<CreateIssueData> = struct<CreateIssueData>({
+  createIssue: nullable(struct<{ readonly issue: CreateIssuePayloadIssue | null }>({ issue: nullable(CreateIssuePayloadIssueSchema) }))
 })
-export type CreateIssueData = typeof CreateIssueDataSchema.Type
+
+/** Nested selection on GraphQL `UpdateIssuePayload`. */
+export interface UpdateIssuePayload {
+  readonly issue: { readonly id: GitHubID } | null
+}
+export const UpdateIssuePayloadSchema: Schema.Decoder<UpdateIssuePayload> = struct<UpdateIssuePayload>({
+  issue: nullable(struct<{ readonly id: GitHubID }>({ id: GitHubID }))
+})
 
 /** Response `data` schema for GraphQL mutation `UpdateIssue`. */
-export const UpdateIssueDataSchema = Schema.Struct({
-  updateIssue: Schema.NullOr(Schema.Struct({
-    issue: Schema.NullOr(Schema.Struct({
-      id: GitHubID
-    }))
-  }))
+export interface UpdateIssueData {
+  readonly updateIssue: UpdateIssuePayload | null
+}
+export const UpdateIssueDataSchema: Schema.Decoder<UpdateIssueData> = struct<UpdateIssueData>({
+  updateIssue: nullable(UpdateIssuePayloadSchema)
 })
-export type UpdateIssueData = typeof UpdateIssueDataSchema.Type
+
+/** Nested selection on GraphQL `IssueCommentEdge`. */
+export interface AddCommentPayloadCommentEdge {
+  readonly node: { readonly id: GitHubID; readonly url: GitHubURI } | null
+}
+export const AddCommentPayloadCommentEdgeSchema: Schema.Decoder<AddCommentPayloadCommentEdge> = struct<AddCommentPayloadCommentEdge>({
+  node: nullable(struct<{ readonly id: GitHubID; readonly url: GitHubURI }>({ id: GitHubID, url: GitHubURI }))
+})
 
 /** Response `data` schema for GraphQL mutation `AddComment`. */
-export const AddCommentDataSchema = Schema.Struct({
-  addComment: Schema.NullOr(Schema.Struct({
-    commentEdge: Schema.NullOr(Schema.Struct({
-      node: Schema.NullOr(Schema.Struct({
-        id: GitHubID,
-        url: GitHubURI
-      }))
-    }))
-  }))
+export interface AddCommentData {
+  readonly addComment: { readonly commentEdge: AddCommentPayloadCommentEdge | null } | null
+}
+export const AddCommentDataSchema: Schema.Decoder<AddCommentData> = struct<AddCommentData>({
+  addComment: nullable(struct<{ readonly commentEdge: AddCommentPayloadCommentEdge | null }>({ commentEdge: nullable(AddCommentPayloadCommentEdgeSchema) }))
 })
-export type AddCommentData = typeof AddCommentDataSchema.Type
+
+/** Nested selection on GraphQL `UpdateIssueCommentPayload`. */
+export interface UpdateIssueCommentPayload {
+  readonly issueComment: { readonly id: GitHubID; readonly url: GitHubURI } | null
+}
+export const UpdateIssueCommentPayloadSchema: Schema.Decoder<UpdateIssueCommentPayload> = struct<UpdateIssueCommentPayload>({
+  issueComment: nullable(struct<{ readonly id: GitHubID; readonly url: GitHubURI }>({ id: GitHubID, url: GitHubURI }))
+})
 
 /** Response `data` schema for GraphQL mutation `UpdateIssueComment`. */
-export const UpdateIssueCommentDataSchema = Schema.Struct({
-  updateIssueComment: Schema.NullOr(Schema.Struct({
-    issueComment: Schema.NullOr(Schema.Struct({
-      id: GitHubID,
-      url: GitHubURI
-    }))
-  }))
+export interface UpdateIssueCommentData {
+  readonly updateIssueComment: UpdateIssueCommentPayload | null
+}
+export const UpdateIssueCommentDataSchema: Schema.Decoder<UpdateIssueCommentData> = struct<UpdateIssueCommentData>({
+  updateIssueComment: nullable(UpdateIssueCommentPayloadSchema)
 })
-export type UpdateIssueCommentData = typeof UpdateIssueCommentDataSchema.Type
+
+/** Nested selection on GraphQL `CloseIssuePayload`. */
+export interface CloseIssuePayload {
+  readonly issue: { readonly id: GitHubID; readonly state: IssueState } | null
+}
+export const CloseIssuePayloadSchema: Schema.Decoder<CloseIssuePayload> = struct<CloseIssuePayload>({
+  issue: nullable(struct<{ readonly id: GitHubID; readonly state: IssueState }>({ id: GitHubID, state: IssueStateSchema }))
+})
 
 /** Response `data` schema for GraphQL mutation `CloseIssue`. */
-export const CloseIssueDataSchema = Schema.Struct({
-  closeIssue: Schema.NullOr(Schema.Struct({
-    issue: Schema.NullOr(Schema.Struct({
-      id: GitHubID,
-      state: IssueStateSchema
-    }))
-  }))
+export interface CloseIssueData {
+  readonly closeIssue: CloseIssuePayload | null
+}
+export const CloseIssueDataSchema: Schema.Decoder<CloseIssueData> = struct<CloseIssueData>({
+  closeIssue: nullable(CloseIssuePayloadSchema)
 })
-export type CloseIssueData = typeof CloseIssueDataSchema.Type
+
+/** Nested selection on GraphQL `ReopenIssuePayload`. */
+export interface ReopenIssuePayload {
+  readonly issue: { readonly id: GitHubID; readonly state: IssueState } | null
+}
+export const ReopenIssuePayloadSchema: Schema.Decoder<ReopenIssuePayload> = struct<ReopenIssuePayload>({
+  issue: nullable(struct<{ readonly id: GitHubID; readonly state: IssueState }>({ id: GitHubID, state: IssueStateSchema }))
+})
 
 /** Response `data` schema for GraphQL mutation `ReopenIssue`. */
-export const ReopenIssueDataSchema = Schema.Struct({
-  reopenIssue: Schema.NullOr(Schema.Struct({
-    issue: Schema.NullOr(Schema.Struct({
-      id: GitHubID,
-      state: IssueStateSchema
-    }))
-  }))
+export interface ReopenIssueData {
+  readonly reopenIssue: ReopenIssuePayload | null
+}
+export const ReopenIssueDataSchema: Schema.Decoder<ReopenIssueData> = struct<ReopenIssueData>({
+  reopenIssue: nullable(ReopenIssuePayloadSchema)
 })
-export type ReopenIssueData = typeof ReopenIssueDataSchema.Type
+
+/** `Issue` branch of `Assignable`. */
+export interface AddAssigneesIssue {
+  readonly __typename: "Issue"
+  readonly assignees: UserConnection
+}
+export const AddAssigneesIssueSchema: Schema.Decoder<AddAssigneesIssue> = struct<AddAssigneesIssue>({
+  __typename: lit("Issue"),
+  assignees: UserConnectionSchema
+})
+
+/** `PullRequest` branch of `Assignable`. */
+export interface AddAssigneesPullRequest {
+  readonly __typename: "PullRequest"
+  readonly assignees: UserConnection
+}
+export const AddAssigneesPullRequestSchema: Schema.Decoder<AddAssigneesPullRequest> = struct<AddAssigneesPullRequest>({
+  __typename: lit("PullRequest"),
+  assignees: UserConnectionSchema
+})
+
+/** Discriminated union on GraphQL `Assignable`. */
+export type AddAssigneesAssignable =
+  | AddAssigneesIssue
+  | AddAssigneesPullRequest
+  | UnknownTypename
+export const AddAssigneesAssignableSchema: Schema.Decoder<AddAssigneesAssignable> = unionOf<AddAssigneesAssignable>()([
+  AddAssigneesIssueSchema,
+  AddAssigneesPullRequestSchema,
+  unknownTypenameMember(["Issue", "PullRequest"])
+])
 
 /** Response `data` schema for GraphQL mutation `AddAssignees`. */
-export const AddAssigneesDataSchema = Schema.Struct({
-  addAssigneesToAssignable: Schema.NullOr(Schema.Struct({
-    assignable: Schema.NullOr(Schema.Union([
-      Schema.Struct({
-        __typename: Schema.Literal("Issue"),
-        assignees: Schema.Struct({
-          nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-            login: Schema.String
-          }))))
-        })
-      }),
-      Schema.Struct({
-        __typename: Schema.Literal("PullRequest"),
-        assignees: Schema.Struct({
-          nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Struct({
-            login: Schema.String
-          }))))
-        })
-      })
-    ]))
-  }))
+export interface AddAssigneesData {
+  readonly addAssigneesToAssignable: { readonly assignable: AddAssigneesAssignable | null } | null
+}
+export const AddAssigneesDataSchema: Schema.Decoder<AddAssigneesData> = struct<AddAssigneesData>({
+  addAssigneesToAssignable: nullable(struct<{ readonly assignable: AddAssigneesAssignable | null }>({ assignable: nullable(AddAssigneesAssignableSchema) }))
 })
-export type AddAssigneesData = typeof AddAssigneesDataSchema.Type
 
 /** Response `data` schema for GraphQL mutation `RemoveAssignees`. */
-export const RemoveAssigneesDataSchema = Schema.Struct({
-  removeAssigneesFromAssignable: Schema.NullOr(Schema.Struct({
-    clientMutationId: Schema.NullOr(Schema.String)
-  }))
+export interface RemoveAssigneesData {
+  readonly removeAssigneesFromAssignable: { readonly clientMutationId: string | null } | null
+}
+export const RemoveAssigneesDataSchema: Schema.Decoder<RemoveAssigneesData> = struct<RemoveAssigneesData>({
+  removeAssigneesFromAssignable: nullable(struct<{ readonly clientMutationId: string | null }>({ clientMutationId: nullable(str) }))
 })
-export type RemoveAssigneesData = typeof RemoveAssigneesDataSchema.Type
+
+/** Nested selection on GraphQL `AddSubIssuePayload`. */
+export interface AddSubIssuePayload {
+  readonly issue: { readonly id: GitHubID } | null
+  readonly subIssue: { readonly id: GitHubID } | null
+}
+export const AddSubIssuePayloadSchema: Schema.Decoder<AddSubIssuePayload> = struct<AddSubIssuePayload>({
+  issue: nullable(struct<{ readonly id: GitHubID }>({ id: GitHubID })),
+  subIssue: nullable(struct<{ readonly id: GitHubID }>({ id: GitHubID }))
+})
 
 /** Response `data` schema for GraphQL mutation `AddSubIssue`. */
-export const AddSubIssueDataSchema = Schema.Struct({
-  addSubIssue: Schema.NullOr(Schema.Struct({
-    issue: Schema.NullOr(Schema.Struct({
-      id: GitHubID
-    })),
-    subIssue: Schema.NullOr(Schema.Struct({
-      id: GitHubID
-    }))
-  }))
+export interface AddSubIssueData {
+  readonly addSubIssue: AddSubIssuePayload | null
+}
+export const AddSubIssueDataSchema: Schema.Decoder<AddSubIssueData> = struct<AddSubIssueData>({
+  addSubIssue: nullable(AddSubIssuePayloadSchema)
 })
-export type AddSubIssueData = typeof AddSubIssueDataSchema.Type
+
+/** Nested selection on GraphQL `RemoveSubIssuePayload`. */
+export interface RemoveSubIssuePayload {
+  readonly issue: { readonly id: GitHubID } | null
+}
+export const RemoveSubIssuePayloadSchema: Schema.Decoder<RemoveSubIssuePayload> = struct<RemoveSubIssuePayload>({
+  issue: nullable(struct<{ readonly id: GitHubID }>({ id: GitHubID }))
+})
 
 /** Response `data` schema for GraphQL mutation `RemoveSubIssue`. */
-export const RemoveSubIssueDataSchema = Schema.Struct({
-  removeSubIssue: Schema.NullOr(Schema.Struct({
-    issue: Schema.NullOr(Schema.Struct({
-      id: GitHubID
-    }))
-  }))
+export interface RemoveSubIssueData {
+  readonly removeSubIssue: RemoveSubIssuePayload | null
+}
+export const RemoveSubIssueDataSchema: Schema.Decoder<RemoveSubIssueData> = struct<RemoveSubIssueData>({
+  removeSubIssue: nullable(RemoveSubIssuePayloadSchema)
 })
-export type RemoveSubIssueData = typeof RemoveSubIssueDataSchema.Type
+
+/** Nested selection on GraphQL `AddBlockedByPayload`. */
+export interface AddBlockedByPayload {
+  readonly issue: { readonly id: GitHubID } | null
+}
+export const AddBlockedByPayloadSchema: Schema.Decoder<AddBlockedByPayload> = struct<AddBlockedByPayload>({
+  issue: nullable(struct<{ readonly id: GitHubID }>({ id: GitHubID }))
+})
 
 /** Response `data` schema for GraphQL mutation `AddBlockedBy`. */
-export const AddBlockedByDataSchema = Schema.Struct({
-  addBlockedBy: Schema.NullOr(Schema.Struct({
-    issue: Schema.NullOr(Schema.Struct({
-      id: GitHubID
-    }))
-  }))
+export interface AddBlockedByData {
+  readonly addBlockedBy: AddBlockedByPayload | null
+}
+export const AddBlockedByDataSchema: Schema.Decoder<AddBlockedByData> = struct<AddBlockedByData>({
+  addBlockedBy: nullable(AddBlockedByPayloadSchema)
 })
-export type AddBlockedByData = typeof AddBlockedByDataSchema.Type
+
+/** Nested selection on GraphQL `RemoveBlockedByPayload`. */
+export interface RemoveBlockedByPayload {
+  readonly issue: { readonly id: GitHubID } | null
+}
+export const RemoveBlockedByPayloadSchema: Schema.Decoder<RemoveBlockedByPayload> = struct<RemoveBlockedByPayload>({
+  issue: nullable(struct<{ readonly id: GitHubID }>({ id: GitHubID }))
+})
 
 /** Response `data` schema for GraphQL mutation `RemoveBlockedBy`. */
-export const RemoveBlockedByDataSchema = Schema.Struct({
-  removeBlockedBy: Schema.NullOr(Schema.Struct({
-    issue: Schema.NullOr(Schema.Struct({
-      id: GitHubID
-    }))
-  }))
+export interface RemoveBlockedByData {
+  readonly removeBlockedBy: RemoveBlockedByPayload | null
+}
+export const RemoveBlockedByDataSchema: Schema.Decoder<RemoveBlockedByData> = struct<RemoveBlockedByData>({
+  removeBlockedBy: nullable(RemoveBlockedByPayloadSchema)
 })
-export type RemoveBlockedByData = typeof RemoveBlockedByDataSchema.Type
 
 /** Response `data` schema for GraphQL mutation `AddLabels`. */
-export const AddLabelsDataSchema = Schema.Struct({
-  addLabelsToLabelable: Schema.NullOr(Schema.Struct({
-    clientMutationId: Schema.NullOr(Schema.String)
-  }))
+export interface AddLabelsData {
+  readonly addLabelsToLabelable: { readonly clientMutationId: string | null } | null
+}
+export const AddLabelsDataSchema: Schema.Decoder<AddLabelsData> = struct<AddLabelsData>({
+  addLabelsToLabelable: nullable(struct<{ readonly clientMutationId: string | null }>({ clientMutationId: nullable(str) }))
 })
-export type AddLabelsData = typeof AddLabelsDataSchema.Type
 
 /** Response `data` schema for GraphQL mutation `RemoveLabels`. */
-export const RemoveLabelsDataSchema = Schema.Struct({
-  removeLabelsFromLabelable: Schema.NullOr(Schema.Struct({
-    clientMutationId: Schema.NullOr(Schema.String)
-  }))
+export interface RemoveLabelsData {
+  readonly removeLabelsFromLabelable: { readonly clientMutationId: string | null } | null
+}
+export const RemoveLabelsDataSchema: Schema.Decoder<RemoveLabelsData> = struct<RemoveLabelsData>({
+  removeLabelsFromLabelable: nullable(struct<{ readonly clientMutationId: string | null }>({ clientMutationId: nullable(str) }))
 })
-export type RemoveLabelsData = typeof RemoveLabelsDataSchema.Type
+
+/** Nested selection on GraphQL `PullRequest`. */
+export interface CreatePullRequestPayloadPullRequest {
+  readonly id: GitHubID
+  readonly number: number
+  readonly title: string
+  readonly url: GitHubURI
+  readonly isDraft: boolean
+}
+export const CreatePullRequestPayloadPullRequestSchema: Schema.Decoder<CreatePullRequestPayloadPullRequest> = struct<CreatePullRequestPayloadPullRequest>({
+  id: GitHubID,
+  number: int,
+  title: str,
+  url: GitHubURI,
+  isDraft: bool
+})
 
 /** Response `data` schema for GraphQL mutation `CreatePullRequest`. */
-export const CreatePullRequestDataSchema = Schema.Struct({
-  createPullRequest: Schema.NullOr(Schema.Struct({
-    pullRequest: Schema.NullOr(Schema.Struct({
-      id: GitHubID,
-      number: Schema.Int,
-      title: Schema.String,
-      url: GitHubURI,
-      isDraft: Schema.Boolean
-    }))
-  }))
+export interface CreatePullRequestData {
+  readonly createPullRequest: { readonly pullRequest: CreatePullRequestPayloadPullRequest | null } | null
+}
+export const CreatePullRequestDataSchema: Schema.Decoder<CreatePullRequestData> = struct<CreatePullRequestData>({
+  createPullRequest: nullable(struct<{ readonly pullRequest: CreatePullRequestPayloadPullRequest | null }>({ pullRequest: nullable(CreatePullRequestPayloadPullRequestSchema) }))
 })
-export type CreatePullRequestData = typeof CreatePullRequestDataSchema.Type
+
+/** Nested selection on GraphQL `UpdatePullRequestPayload`. */
+export interface UpdatePullRequestPayload {
+  readonly pullRequest: { readonly id: GitHubID } | null
+}
+export const UpdatePullRequestPayloadSchema: Schema.Decoder<UpdatePullRequestPayload> = struct<UpdatePullRequestPayload>({
+  pullRequest: nullable(struct<{ readonly id: GitHubID }>({ id: GitHubID }))
+})
 
 /** Response `data` schema for GraphQL mutation `UpdatePullRequest`. */
-export const UpdatePullRequestDataSchema = Schema.Struct({
-  updatePullRequest: Schema.NullOr(Schema.Struct({
-    pullRequest: Schema.NullOr(Schema.Struct({
-      id: GitHubID
-    }))
-  }))
+export interface UpdatePullRequestData {
+  readonly updatePullRequest: UpdatePullRequestPayload | null
+}
+export const UpdatePullRequestDataSchema: Schema.Decoder<UpdatePullRequestData> = struct<UpdatePullRequestData>({
+  updatePullRequest: nullable(UpdatePullRequestPayloadSchema)
 })
-export type UpdatePullRequestData = typeof UpdatePullRequestDataSchema.Type
+
+/** Nested selection on GraphQL `ConvertPullRequestToDraftPayload`. */
+export interface ConvertPullRequestToDraftPayload {
+  readonly pullRequest: { readonly id: GitHubID; readonly isDraft: boolean } | null
+}
+export const ConvertPullRequestToDraftPayloadSchema: Schema.Decoder<ConvertPullRequestToDraftPayload> = struct<ConvertPullRequestToDraftPayload>({
+  pullRequest: nullable(struct<{ readonly id: GitHubID; readonly isDraft: boolean }>({ id: GitHubID, isDraft: bool }))
+})
 
 /** Response `data` schema for GraphQL mutation `ConvertPullRequestToDraft`. */
-export const ConvertPullRequestToDraftDataSchema = Schema.Struct({
-  convertPullRequestToDraft: Schema.NullOr(Schema.Struct({
-    pullRequest: Schema.NullOr(Schema.Struct({
-      id: GitHubID,
-      isDraft: Schema.Boolean
-    }))
-  }))
+export interface ConvertPullRequestToDraftData {
+  readonly convertPullRequestToDraft: ConvertPullRequestToDraftPayload | null
+}
+export const ConvertPullRequestToDraftDataSchema: Schema.Decoder<ConvertPullRequestToDraftData> = struct<ConvertPullRequestToDraftData>({
+  convertPullRequestToDraft: nullable(ConvertPullRequestToDraftPayloadSchema)
 })
-export type ConvertPullRequestToDraftData = typeof ConvertPullRequestToDraftDataSchema.Type
+
+/** Nested selection on GraphQL `MarkPullRequestReadyForReviewPayload`. */
+export interface MarkPullRequestReadyForReviewPayload {
+  readonly pullRequest: { readonly id: GitHubID; readonly isDraft: boolean } | null
+}
+export const MarkPullRequestReadyForReviewPayloadSchema: Schema.Decoder<MarkPullRequestReadyForReviewPayload> = struct<MarkPullRequestReadyForReviewPayload>({
+  pullRequest: nullable(struct<{ readonly id: GitHubID; readonly isDraft: boolean }>({ id: GitHubID, isDraft: bool }))
+})
 
 /** Response `data` schema for GraphQL mutation `MarkPullRequestReadyForReview`. */
-export const MarkPullRequestReadyForReviewDataSchema = Schema.Struct({
-  markPullRequestReadyForReview: Schema.NullOr(Schema.Struct({
-    pullRequest: Schema.NullOr(Schema.Struct({
-      id: GitHubID,
-      isDraft: Schema.Boolean
-    }))
-  }))
+export interface MarkPullRequestReadyForReviewData {
+  readonly markPullRequestReadyForReview: MarkPullRequestReadyForReviewPayload | null
+}
+export const MarkPullRequestReadyForReviewDataSchema: Schema.Decoder<MarkPullRequestReadyForReviewData> = struct<MarkPullRequestReadyForReviewData>({
+  markPullRequestReadyForReview: nullable(MarkPullRequestReadyForReviewPayloadSchema)
 })
-export type MarkPullRequestReadyForReviewData = typeof MarkPullRequestReadyForReviewDataSchema.Type
+
+/** Nested selection on GraphQL `PullRequestReview`. */
+export interface AddPullRequestReviewPayloadPullRequestReview {
+  readonly id: GitHubID
+  readonly state: PullRequestReviewState
+  readonly url: GitHubURI
+}
+export const AddPullRequestReviewPayloadPullRequestReviewSchema: Schema.Decoder<AddPullRequestReviewPayloadPullRequestReview> = struct<AddPullRequestReviewPayloadPullRequestReview>({
+  id: GitHubID,
+  state: PullRequestReviewStateSchema,
+  url: GitHubURI
+})
 
 /** Response `data` schema for GraphQL mutation `AddPullRequestReview`. */
-export const AddPullRequestReviewDataSchema = Schema.Struct({
-  addPullRequestReview: Schema.NullOr(Schema.Struct({
-    pullRequestReview: Schema.NullOr(Schema.Struct({
-      id: GitHubID,
-      state: PullRequestReviewStateSchema,
-      url: GitHubURI
-    }))
-  }))
+export interface AddPullRequestReviewData {
+  readonly addPullRequestReview: { readonly pullRequestReview: AddPullRequestReviewPayloadPullRequestReview | null } | null
+}
+export const AddPullRequestReviewDataSchema: Schema.Decoder<AddPullRequestReviewData> = struct<AddPullRequestReviewData>({
+  addPullRequestReview: nullable(struct<{ readonly pullRequestReview: AddPullRequestReviewPayloadPullRequestReview | null }>({ pullRequestReview: nullable(AddPullRequestReviewPayloadPullRequestReviewSchema) }))
 })
-export type AddPullRequestReviewData = typeof AddPullRequestReviewDataSchema.Type
+
+/** Nested selection on GraphQL `ResolveReviewThreadPayload`. */
+export interface ResolveReviewThreadPayload {
+  readonly thread: { readonly id: GitHubID; readonly isResolved: boolean } | null
+}
+export const ResolveReviewThreadPayloadSchema: Schema.Decoder<ResolveReviewThreadPayload> = struct<ResolveReviewThreadPayload>({
+  thread: nullable(struct<{ readonly id: GitHubID; readonly isResolved: boolean }>({ id: GitHubID, isResolved: bool }))
+})
 
 /** Response `data` schema for GraphQL mutation `ResolveReviewThread`. */
-export const ResolveReviewThreadDataSchema = Schema.Struct({
-  resolveReviewThread: Schema.NullOr(Schema.Struct({
-    thread: Schema.NullOr(Schema.Struct({
-      id: GitHubID,
-      isResolved: Schema.Boolean
-    }))
-  }))
+export interface ResolveReviewThreadData {
+  readonly resolveReviewThread: ResolveReviewThreadPayload | null
+}
+export const ResolveReviewThreadDataSchema: Schema.Decoder<ResolveReviewThreadData> = struct<ResolveReviewThreadData>({
+  resolveReviewThread: nullable(ResolveReviewThreadPayloadSchema)
 })
-export type ResolveReviewThreadData = typeof ResolveReviewThreadDataSchema.Type
+
+/** Nested selection on GraphQL `UnresolveReviewThreadPayload`. */
+export interface UnresolveReviewThreadPayload {
+  readonly thread: { readonly id: GitHubID; readonly isResolved: boolean } | null
+}
+export const UnresolveReviewThreadPayloadSchema: Schema.Decoder<UnresolveReviewThreadPayload> = struct<UnresolveReviewThreadPayload>({
+  thread: nullable(struct<{ readonly id: GitHubID; readonly isResolved: boolean }>({ id: GitHubID, isResolved: bool }))
+})
 
 /** Response `data` schema for GraphQL mutation `UnresolveReviewThread`. */
-export const UnresolveReviewThreadDataSchema = Schema.Struct({
-  unresolveReviewThread: Schema.NullOr(Schema.Struct({
-    thread: Schema.NullOr(Schema.Struct({
-      id: GitHubID,
-      isResolved: Schema.Boolean
-    }))
-  }))
+export interface UnresolveReviewThreadData {
+  readonly unresolveReviewThread: UnresolveReviewThreadPayload | null
+}
+export const UnresolveReviewThreadDataSchema: Schema.Decoder<UnresolveReviewThreadData> = struct<UnresolveReviewThreadData>({
+  unresolveReviewThread: nullable(UnresolveReviewThreadPayloadSchema)
 })
-export type UnresolveReviewThreadData = typeof UnresolveReviewThreadDataSchema.Type
 
-export const GitHubOperationDataSchemas = {
+export interface GitHubOperationDataSchemaMap {
+  readonly GetViewer: Schema.Decoder<GetViewerData>
+  readonly GetAuthStatus: Schema.Decoder<GetAuthStatusData>
+  readonly GetRepoMeta: Schema.Decoder<GetRepoMetaData>
+  readonly LoadMapTree: Schema.Decoder<LoadMapTreeData>
+  readonly FetchSubIssuesPage: Schema.Decoder<FetchSubIssuesPageData>
+  readonly ListIssues: Schema.Decoder<ListIssuesData>
+  readonly ListPullRequests: Schema.Decoder<ListPullRequestsData>
+  readonly SearchPullRequests: Schema.Decoder<SearchPullRequestsData>
+  readonly GetItem: Schema.Decoder<GetItemData>
+  readonly GetSyncTarget: Schema.Decoder<GetSyncTargetData>
+  readonly FetchSyncCommentsTail: Schema.Decoder<FetchSyncCommentsTailData>
+  readonly SearchItems: Schema.Decoder<SearchItemsData>
+  readonly GetComments: Schema.Decoder<GetCommentsData>
+  readonly GetPRChecks: Schema.Decoder<GetPRChecksData>
+  readonly GetBranchChecks: Schema.Decoder<GetBranchChecksData>
+  readonly GetPRFiles: Schema.Decoder<GetPRFilesData>
+  readonly GetPRCommits: Schema.Decoder<GetPRCommitsData>
+  readonly CreateLabel: Schema.Decoder<CreateLabelData>
+  readonly CreateIssue: Schema.Decoder<CreateIssueData>
+  readonly UpdateIssue: Schema.Decoder<UpdateIssueData>
+  readonly AddComment: Schema.Decoder<AddCommentData>
+  readonly UpdateIssueComment: Schema.Decoder<UpdateIssueCommentData>
+  readonly CloseIssue: Schema.Decoder<CloseIssueData>
+  readonly ReopenIssue: Schema.Decoder<ReopenIssueData>
+  readonly AddAssignees: Schema.Decoder<AddAssigneesData>
+  readonly RemoveAssignees: Schema.Decoder<RemoveAssigneesData>
+  readonly AddSubIssue: Schema.Decoder<AddSubIssueData>
+  readonly RemoveSubIssue: Schema.Decoder<RemoveSubIssueData>
+  readonly AddBlockedBy: Schema.Decoder<AddBlockedByData>
+  readonly RemoveBlockedBy: Schema.Decoder<RemoveBlockedByData>
+  readonly AddLabels: Schema.Decoder<AddLabelsData>
+  readonly RemoveLabels: Schema.Decoder<RemoveLabelsData>
+  readonly CreatePullRequest: Schema.Decoder<CreatePullRequestData>
+  readonly UpdatePullRequest: Schema.Decoder<UpdatePullRequestData>
+  readonly ConvertPullRequestToDraft: Schema.Decoder<ConvertPullRequestToDraftData>
+  readonly MarkPullRequestReadyForReview: Schema.Decoder<MarkPullRequestReadyForReviewData>
+  readonly AddPullRequestReview: Schema.Decoder<AddPullRequestReviewData>
+  readonly ResolveReviewThread: Schema.Decoder<ResolveReviewThreadData>
+  readonly UnresolveReviewThread: Schema.Decoder<UnresolveReviewThreadData>
+}
+
+export const GitHubOperationDataSchemas: GitHubOperationDataSchemaMap = {
   GetViewer: GetViewerDataSchema,
+  GetAuthStatus: GetAuthStatusDataSchema,
   GetRepoMeta: GetRepoMetaDataSchema,
   LoadMapTree: LoadMapTreeDataSchema,
   FetchSubIssuesPage: FetchSubIssuesPageDataSchema,
   ListIssues: ListIssuesDataSchema,
   ListPullRequests: ListPullRequestsDataSchema,
+  SearchPullRequests: SearchPullRequestsDataSchema,
   GetItem: GetItemDataSchema,
+  GetSyncTarget: GetSyncTargetDataSchema,
+  FetchSyncCommentsTail: FetchSyncCommentsTailDataSchema,
   SearchItems: SearchItemsDataSchema,
   GetComments: GetCommentsDataSchema,
   GetPRChecks: GetPRChecksDataSchema,
@@ -1178,324 +2005,516 @@ export const GitHubOperationDataSchemas = {
   AddPullRequestReview: AddPullRequestReviewDataSchema,
   ResolveReviewThread: ResolveReviewThreadDataSchema,
   UnresolveReviewThread: UnresolveReviewThreadDataSchema
-} as const
+}
 
 // ============================================================================
 // 5. Mutation Input Schemas
 // ============================================================================
 
 /** GraphQL input type `CreateLabelInput`. */
-export const CreateLabelInputSchema = Schema.Struct({
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
-  color: Schema.String,
-  description: Schema.optional(Schema.NullOr(Schema.String)),
-  name: Schema.String,
+export interface CreateLabelInput {
+  readonly clientMutationId?: string | null | undefined
+  readonly color: string
+  readonly description?: string | null | undefined
+  readonly name: string
+  readonly repositoryId: GitHubID
+}
+export const CreateLabelInputSchema: Schema.Codec<CreateLabelInput> = codecStruct<CreateLabelInput>({
+  clientMutationId: optCodec(nullableCodec(str)),
+  color: str,
+  description: optCodec(nullableCodec(str)),
+  name: str,
   repositoryId: GitHubID
 })
-export type CreateLabelInput = typeof CreateLabelInputSchema.Type
 
 /** GraphQL input type `AgentAssignmentInput`. */
-export const AgentAssignmentInputSchema = Schema.Struct({
-  baseRef: Schema.optional(Schema.NullOr(Schema.String)),
-  customAgent: Schema.optional(Schema.NullOr(Schema.String)),
-  customInstructions: Schema.optional(Schema.NullOr(Schema.String)),
-  targetRepositoryId: Schema.optional(Schema.NullOr(GitHubID))
+export interface AgentAssignmentInput {
+  readonly baseRef?: string | null | undefined
+  readonly customAgent?: string | null | undefined
+  readonly customInstructions?: string | null | undefined
+  readonly targetRepositoryId?: GitHubID | null | undefined
+}
+export const AgentAssignmentInputSchema: Schema.Codec<AgentAssignmentInput> = codecStruct<AgentAssignmentInput>({
+  baseRef: optCodec(nullableCodec(str)),
+  customAgent: optCodec(nullableCodec(str)),
+  customInstructions: optCodec(nullableCodec(str)),
+  targetRepositoryId: optCodec(nullableCodec(GitHubID))
 })
-export type AgentAssignmentInput = typeof AgentAssignmentInputSchema.Type
 
 /** GraphQL input type `IssueFieldCreateOrUpdateInput`. */
-export const IssueFieldCreateOrUpdateInputSchema = Schema.Struct({
-  confidence: Schema.optional(Schema.NullOr(IssueEventConfidenceLevelSchema)),
-  dateValue: Schema.optional(Schema.NullOr(Schema.String)),
-  delete: Schema.optional(Schema.NullOr(Schema.Boolean)),
+export interface IssueFieldCreateOrUpdateInput {
+  readonly confidence?: IssueEventConfidenceLevel | null | undefined
+  readonly dateValue?: string | null | undefined
+  readonly delete?: boolean | null | undefined
+  readonly fieldId: GitHubID
+  readonly multiSelectOptionIds?: ReadonlyArray<GitHubID> | null | undefined
+  readonly numberValue?: number | null | undefined
+  readonly rationale?: string | null | undefined
+  readonly singleSelectOptionId?: GitHubID | null | undefined
+  readonly suggest?: boolean | null | undefined
+  readonly textValue?: string | null | undefined
+}
+export const IssueFieldCreateOrUpdateInputSchema: Schema.Codec<IssueFieldCreateOrUpdateInput> = codecStruct<IssueFieldCreateOrUpdateInput>({
+  confidence: optCodec(nullableCodec(IssueEventConfidenceLevelSchema)),
+  dateValue: optCodec(nullableCodec(str)),
+  delete: optCodec(nullableCodec(bool)),
   fieldId: GitHubID,
-  multiSelectOptionIds: Schema.optional(Schema.NullOr(Schema.Array(GitHubID))),
-  numberValue: Schema.optional(Schema.NullOr(Schema.Number)),
-  rationale: Schema.optional(Schema.NullOr(Schema.String)),
-  singleSelectOptionId: Schema.optional(Schema.NullOr(GitHubID)),
-  suggest: Schema.optional(Schema.NullOr(Schema.Boolean)),
-  textValue: Schema.optional(Schema.NullOr(Schema.String))
+  multiSelectOptionIds: optCodec(nullableCodec(listCodec(GitHubID))),
+  numberValue: optCodec(nullableCodec(num)),
+  rationale: optCodec(nullableCodec(str)),
+  singleSelectOptionId: optCodec(nullableCodec(GitHubID)),
+  suggest: optCodec(nullableCodec(bool)),
+  textValue: optCodec(nullableCodec(str))
 })
-export type IssueFieldCreateOrUpdateInput = typeof IssueFieldCreateOrUpdateInputSchema.Type
 
 /** GraphQL input type `CreateIssueInput`. */
-export const CreateIssueInputSchema = Schema.Struct({
-  agentAssignment: Schema.optional(Schema.NullOr(AgentAssignmentInputSchema)),
-  assigneeIds: Schema.optional(Schema.NullOr(Schema.Array(GitHubID))),
-  body: Schema.optional(Schema.NullOr(Schema.String)),
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
-  issueFields: Schema.optional(Schema.NullOr(Schema.Array(IssueFieldCreateOrUpdateInputSchema))),
-  issueTemplate: Schema.optional(Schema.NullOr(Schema.String)),
-  issueTypeId: Schema.optional(Schema.NullOr(GitHubID)),
-  labelIds: Schema.optional(Schema.NullOr(Schema.Array(GitHubID))),
-  milestoneId: Schema.optional(Schema.NullOr(GitHubID)),
-  parentIssueId: Schema.optional(Schema.NullOr(GitHubID)),
-  projectIds: Schema.optional(Schema.NullOr(Schema.Array(GitHubID))),
-  projectV2Ids: Schema.optional(Schema.NullOr(Schema.Array(GitHubID))),
+export interface CreateIssueInput {
+  readonly agentAssignment?: AgentAssignmentInput | null | undefined
+  readonly assigneeIds?: ReadonlyArray<GitHubID> | null | undefined
+  readonly body?: string | null | undefined
+  readonly clientMutationId?: string | null | undefined
+  readonly issueFields?: ReadonlyArray<IssueFieldCreateOrUpdateInput> | null | undefined
+  readonly issueTemplate?: string | null | undefined
+  readonly issueTypeId?: GitHubID | null | undefined
+  readonly labelIds?: ReadonlyArray<GitHubID> | null | undefined
+  readonly milestoneId?: GitHubID | null | undefined
+  readonly parentIssueId?: GitHubID | null | undefined
+  readonly projectIds?: ReadonlyArray<GitHubID> | null | undefined
+  readonly projectV2Ids?: ReadonlyArray<GitHubID> | null | undefined
+  readonly repositoryId: GitHubID
+  readonly statusId?: GitHubID | null | undefined
+  readonly title: string
+}
+export const CreateIssueInputSchema: Schema.Codec<CreateIssueInput> = codecStruct<CreateIssueInput>({
+  agentAssignment: optCodec(nullableCodec(AgentAssignmentInputSchema)),
+  assigneeIds: optCodec(nullableCodec(listCodec(GitHubID))),
+  body: optCodec(nullableCodec(str)),
+  clientMutationId: optCodec(nullableCodec(str)),
+  issueFields: optCodec(nullableCodec(listCodec(IssueFieldCreateOrUpdateInputSchema))),
+  issueTemplate: optCodec(nullableCodec(str)),
+  issueTypeId: optCodec(nullableCodec(GitHubID)),
+  labelIds: optCodec(nullableCodec(listCodec(GitHubID))),
+  milestoneId: optCodec(nullableCodec(GitHubID)),
+  parentIssueId: optCodec(nullableCodec(GitHubID)),
+  projectIds: optCodec(nullableCodec(listCodec(GitHubID))),
+  projectV2Ids: optCodec(nullableCodec(listCodec(GitHubID))),
   repositoryId: GitHubID,
-  statusId: Schema.optional(Schema.NullOr(GitHubID)),
-  title: Schema.String
+  statusId: optCodec(nullableCodec(GitHubID)),
+  title: str
 })
-export type CreateIssueInput = typeof CreateIssueInputSchema.Type
 
 /** GraphQL input type `AssigneeUpdateInput`. */
-export const AssigneeUpdateInputSchema = Schema.Struct({
+export interface AssigneeUpdateInput {
+  readonly actorId: GitHubID
+  readonly confidence?: IssueEventConfidenceLevel | null | undefined
+  readonly rationale?: string | null | undefined
+  readonly suggest?: boolean | null | undefined
+}
+export const AssigneeUpdateInputSchema: Schema.Codec<AssigneeUpdateInput> = codecStruct<AssigneeUpdateInput>({
   actorId: GitHubID,
-  confidence: Schema.optional(Schema.NullOr(IssueEventConfidenceLevelSchema)),
-  rationale: Schema.optional(Schema.NullOr(Schema.String)),
-  suggest: Schema.optional(Schema.NullOr(Schema.Boolean))
+  confidence: optCodec(nullableCodec(IssueEventConfidenceLevelSchema)),
+  rationale: optCodec(nullableCodec(str)),
+  suggest: optCodec(nullableCodec(bool))
 })
-export type AssigneeUpdateInput = typeof AssigneeUpdateInputSchema.Type
 
 /** GraphQL input type `IssueFieldUpdateInput`. */
-export const IssueFieldUpdateInputSchema = Schema.Struct({
-  fieldName: Schema.String,
+export interface IssueFieldUpdateInput {
+  readonly fieldName: string
+  readonly operation: IssueFieldUpdateOperation
+  readonly value?: string | null | undefined
+}
+export const IssueFieldUpdateInputSchema: Schema.Codec<IssueFieldUpdateInput> = codecStruct<IssueFieldUpdateInput>({
+  fieldName: str,
   operation: IssueFieldUpdateOperationSchema,
-  value: Schema.optional(Schema.NullOr(Schema.String))
+  value: optCodec(nullableCodec(str))
 })
-export type IssueFieldUpdateInput = typeof IssueFieldUpdateInputSchema.Type
 
 /** GraphQL input type `IssueTypeUpdateInput`. */
-export const IssueTypeUpdateInputSchema = Schema.Struct({
-  confidence: Schema.optional(Schema.NullOr(IssueEventConfidenceLevelSchema)),
-  issueTypeId: Schema.optional(Schema.NullOr(GitHubID)),
-  rationale: Schema.optional(Schema.NullOr(Schema.String)),
-  suggest: Schema.optional(Schema.NullOr(Schema.Boolean))
+export interface IssueTypeUpdateInput {
+  readonly confidence?: IssueEventConfidenceLevel | null | undefined
+  readonly issueTypeId?: GitHubID | null | undefined
+  readonly rationale?: string | null | undefined
+  readonly suggest?: boolean | null | undefined
+}
+export const IssueTypeUpdateInputSchema: Schema.Codec<IssueTypeUpdateInput> = codecStruct<IssueTypeUpdateInput>({
+  confidence: optCodec(nullableCodec(IssueEventConfidenceLevelSchema)),
+  issueTypeId: optCodec(nullableCodec(GitHubID)),
+  rationale: optCodec(nullableCodec(str)),
+  suggest: optCodec(nullableCodec(bool))
 })
-export type IssueTypeUpdateInput = typeof IssueTypeUpdateInputSchema.Type
 
 /** GraphQL input type `LabelUpdateInput`. */
-export const LabelUpdateInputSchema = Schema.Struct({
-  confidence: Schema.optional(Schema.NullOr(IssueEventConfidenceLevelSchema)),
+export interface LabelUpdateInput {
+  readonly confidence?: IssueEventConfidenceLevel | null | undefined
+  readonly labelId: GitHubID
+  readonly rationale?: string | null | undefined
+  readonly suggest?: boolean | null | undefined
+}
+export const LabelUpdateInputSchema: Schema.Codec<LabelUpdateInput> = codecStruct<LabelUpdateInput>({
+  confidence: optCodec(nullableCodec(IssueEventConfidenceLevelSchema)),
   labelId: GitHubID,
-  rationale: Schema.optional(Schema.NullOr(Schema.String)),
-  suggest: Schema.optional(Schema.NullOr(Schema.Boolean))
+  rationale: optCodec(nullableCodec(str)),
+  suggest: optCodec(nullableCodec(bool))
 })
-export type LabelUpdateInput = typeof LabelUpdateInputSchema.Type
 
 /** GraphQL input type `IssueStateUpdateInput`. */
-export const IssueStateUpdateInputSchema = Schema.Struct({
-  confidence: Schema.optional(Schema.NullOr(IssueEventConfidenceLevelSchema)),
-  duplicateIssueId: Schema.optional(Schema.NullOr(GitHubID)),
-  rationale: Schema.optional(Schema.NullOr(Schema.String)),
-  stateReason: Schema.optional(Schema.NullOr(IssueClosedStateReasonSchema)),
-  suggest: Schema.optional(Schema.NullOr(Schema.Boolean)),
+export interface IssueStateUpdateInput {
+  readonly confidence?: IssueEventConfidenceLevel | null | undefined
+  readonly duplicateIssueId?: GitHubID | null | undefined
+  readonly rationale?: string | null | undefined
+  readonly stateReason?: IssueClosedStateReason | null | undefined
+  readonly suggest?: boolean | null | undefined
+  readonly value: IssueState
+}
+export const IssueStateUpdateInputSchema: Schema.Codec<IssueStateUpdateInput> = codecStruct<IssueStateUpdateInput>({
+  confidence: optCodec(nullableCodec(IssueEventConfidenceLevelSchema)),
+  duplicateIssueId: optCodec(nullableCodec(GitHubID)),
+  rationale: optCodec(nullableCodec(str)),
+  stateReason: optCodec(nullableCodec(IssueClosedStateReasonSchema)),
+  suggest: optCodec(nullableCodec(bool)),
   value: IssueStateSchema
 })
-export type IssueStateUpdateInput = typeof IssueStateUpdateInputSchema.Type
 
 /** GraphQL input type `UpdateIssueInput`. */
-export const UpdateIssueInputSchema = Schema.Struct({
-  agentAssignment: Schema.optional(Schema.NullOr(AgentAssignmentInputSchema)),
-  assigneeIds: Schema.optional(Schema.NullOr(Schema.Array(GitHubID))),
-  assignees: Schema.optional(Schema.NullOr(Schema.Array(AssigneeUpdateInputSchema))),
-  body: Schema.optional(Schema.NullOr(Schema.String)),
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
+export interface UpdateIssueInput {
+  readonly agentAssignment?: AgentAssignmentInput | null | undefined
+  readonly assigneeIds?: ReadonlyArray<GitHubID> | null | undefined
+  readonly assignees?: ReadonlyArray<AssigneeUpdateInput> | null | undefined
+  readonly body?: string | null | undefined
+  readonly clientMutationId?: string | null | undefined
+  readonly id: GitHubID
+  readonly issueFieldUpdates?: ReadonlyArray<IssueFieldUpdateInput> | null | undefined
+  readonly issueType?: IssueTypeUpdateInput | null | undefined
+  readonly issueTypeId?: GitHubID | null | undefined
+  readonly labelIds?: ReadonlyArray<GitHubID> | null | undefined
+  readonly labels?: ReadonlyArray<LabelUpdateInput> | null | undefined
+  readonly milestoneId?: GitHubID | null | undefined
+  readonly projectIds?: ReadonlyArray<GitHubID> | null | undefined
+  readonly state?: IssueState | null | undefined
+  readonly stateInput?: IssueStateUpdateInput | null | undefined
+  readonly statusId?: GitHubID | null | undefined
+  readonly title?: string | null | undefined
+}
+export const UpdateIssueInputSchema: Schema.Codec<UpdateIssueInput> = codecStruct<UpdateIssueInput>({
+  agentAssignment: optCodec(nullableCodec(AgentAssignmentInputSchema)),
+  assigneeIds: optCodec(nullableCodec(listCodec(GitHubID))),
+  assignees: optCodec(nullableCodec(listCodec(AssigneeUpdateInputSchema))),
+  body: optCodec(nullableCodec(str)),
+  clientMutationId: optCodec(nullableCodec(str)),
   id: GitHubID,
-  issueFieldUpdates: Schema.optional(Schema.NullOr(Schema.Array(IssueFieldUpdateInputSchema))),
-  issueType: Schema.optional(Schema.NullOr(IssueTypeUpdateInputSchema)),
-  issueTypeId: Schema.optional(Schema.NullOr(GitHubID)),
-  labelIds: Schema.optional(Schema.NullOr(Schema.Array(GitHubID))),
-  labels: Schema.optional(Schema.NullOr(Schema.Array(LabelUpdateInputSchema))),
-  milestoneId: Schema.optional(Schema.NullOr(GitHubID)),
-  projectIds: Schema.optional(Schema.NullOr(Schema.Array(GitHubID))),
-  state: Schema.optional(Schema.NullOr(IssueStateSchema)),
-  stateInput: Schema.optional(Schema.NullOr(IssueStateUpdateInputSchema)),
-  statusId: Schema.optional(Schema.NullOr(GitHubID)),
-  title: Schema.optional(Schema.NullOr(Schema.String))
+  issueFieldUpdates: optCodec(nullableCodec(listCodec(IssueFieldUpdateInputSchema))),
+  issueType: optCodec(nullableCodec(IssueTypeUpdateInputSchema)),
+  issueTypeId: optCodec(nullableCodec(GitHubID)),
+  labelIds: optCodec(nullableCodec(listCodec(GitHubID))),
+  labels: optCodec(nullableCodec(listCodec(LabelUpdateInputSchema))),
+  milestoneId: optCodec(nullableCodec(GitHubID)),
+  projectIds: optCodec(nullableCodec(listCodec(GitHubID))),
+  state: optCodec(nullableCodec(IssueStateSchema)),
+  stateInput: optCodec(nullableCodec(IssueStateUpdateInputSchema)),
+  statusId: optCodec(nullableCodec(GitHubID)),
+  title: optCodec(nullableCodec(str))
 })
-export type UpdateIssueInput = typeof UpdateIssueInputSchema.Type
 
 /** GraphQL input type `AddCommentInput`. */
-export const AddCommentInputSchema = Schema.Struct({
-  body: Schema.String,
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
+export interface AddCommentInput {
+  readonly body: string
+  readonly clientMutationId?: string | null | undefined
+  readonly subjectId: GitHubID
+}
+export const AddCommentInputSchema: Schema.Codec<AddCommentInput> = codecStruct<AddCommentInput>({
+  body: str,
+  clientMutationId: optCodec(nullableCodec(str)),
   subjectId: GitHubID
 })
-export type AddCommentInput = typeof AddCommentInputSchema.Type
 
 /** GraphQL input type `UpdateIssueCommentInput`. */
-export const UpdateIssueCommentInputSchema = Schema.Struct({
-  body: Schema.String,
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
+export interface UpdateIssueCommentInput {
+  readonly body: string
+  readonly clientMutationId?: string | null | undefined
+  readonly id: GitHubID
+}
+export const UpdateIssueCommentInputSchema: Schema.Codec<UpdateIssueCommentInput> = codecStruct<UpdateIssueCommentInput>({
+  body: str,
+  clientMutationId: optCodec(nullableCodec(str)),
   id: GitHubID
 })
-export type UpdateIssueCommentInput = typeof UpdateIssueCommentInputSchema.Type
 
 /** GraphQL input type `CloseIssueInput`. */
-export const CloseIssueInputSchema = Schema.Struct({
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
-  confidence: Schema.optional(Schema.NullOr(IssueEventConfidenceLevelSchema)),
-  duplicateIssueId: Schema.optional(Schema.NullOr(GitHubID)),
-  isSuggestion: Schema.optional(Schema.NullOr(Schema.Boolean)),
+export interface CloseIssueInput {
+  readonly clientMutationId?: string | null | undefined
+  readonly confidence?: IssueEventConfidenceLevel | null | undefined
+  readonly duplicateIssueId?: GitHubID | null | undefined
+  readonly isSuggestion?: boolean | null | undefined
+  readonly issueId: GitHubID
+  readonly rationale?: string | null | undefined
+  readonly stateReason?: IssueClosedStateReason | null | undefined
+}
+export const CloseIssueInputSchema: Schema.Codec<CloseIssueInput> = codecStruct<CloseIssueInput>({
+  clientMutationId: optCodec(nullableCodec(str)),
+  confidence: optCodec(nullableCodec(IssueEventConfidenceLevelSchema)),
+  duplicateIssueId: optCodec(nullableCodec(GitHubID)),
+  isSuggestion: optCodec(nullableCodec(bool)),
   issueId: GitHubID,
-  rationale: Schema.optional(Schema.NullOr(Schema.String)),
-  stateReason: Schema.optional(Schema.NullOr(IssueClosedStateReasonSchema))
+  rationale: optCodec(nullableCodec(str)),
+  stateReason: optCodec(nullableCodec(IssueClosedStateReasonSchema))
 })
-export type CloseIssueInput = typeof CloseIssueInputSchema.Type
 
 /** GraphQL input type `ReopenIssueInput`. */
-export const ReopenIssueInputSchema = Schema.Struct({
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
+export interface ReopenIssueInput {
+  readonly clientMutationId?: string | null | undefined
+  readonly issueId: GitHubID
+}
+export const ReopenIssueInputSchema: Schema.Codec<ReopenIssueInput> = codecStruct<ReopenIssueInput>({
+  clientMutationId: optCodec(nullableCodec(str)),
   issueId: GitHubID
 })
-export type ReopenIssueInput = typeof ReopenIssueInputSchema.Type
 
 /** GraphQL input type `AddAssigneesToAssignableInput`. */
-export const AddAssigneesToAssignableInputSchema = Schema.Struct({
-  agentAssignment: Schema.optional(Schema.NullOr(AgentAssignmentInputSchema)),
+export interface AddAssigneesToAssignableInput {
+  readonly agentAssignment?: AgentAssignmentInput | null | undefined
+  readonly assignableId: GitHubID
+  readonly assigneeIds?: ReadonlyArray<GitHubID> | null | undefined
+  readonly assignees?: ReadonlyArray<AssigneeUpdateInput> | null | undefined
+  readonly clientMutationId?: string | null | undefined
+}
+export const AddAssigneesToAssignableInputSchema: Schema.Codec<AddAssigneesToAssignableInput> = codecStruct<AddAssigneesToAssignableInput>({
+  agentAssignment: optCodec(nullableCodec(AgentAssignmentInputSchema)),
   assignableId: GitHubID,
-  assigneeIds: Schema.optional(Schema.NullOr(Schema.Array(GitHubID))),
-  assignees: Schema.optional(Schema.NullOr(Schema.Array(AssigneeUpdateInputSchema))),
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String))
+  assigneeIds: optCodec(nullableCodec(listCodec(GitHubID))),
+  assignees: optCodec(nullableCodec(listCodec(AssigneeUpdateInputSchema))),
+  clientMutationId: optCodec(nullableCodec(str))
 })
-export type AddAssigneesToAssignableInput = typeof AddAssigneesToAssignableInputSchema.Type
 
 /** GraphQL input type `RemoveAssigneesFromAssignableInput`. */
-export const RemoveAssigneesFromAssignableInputSchema = Schema.Struct({
+export interface RemoveAssigneesFromAssignableInput {
+  readonly assignableId: GitHubID
+  readonly assigneeIds: ReadonlyArray<GitHubID>
+  readonly clientMutationId?: string | null | undefined
+}
+export const RemoveAssigneesFromAssignableInputSchema: Schema.Codec<RemoveAssigneesFromAssignableInput> = codecStruct<RemoveAssigneesFromAssignableInput>({
   assignableId: GitHubID,
-  assigneeIds: Schema.Array(GitHubID),
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String))
+  assigneeIds: listCodec(GitHubID),
+  clientMutationId: optCodec(nullableCodec(str))
 })
-export type RemoveAssigneesFromAssignableInput = typeof RemoveAssigneesFromAssignableInputSchema.Type
 
 /** GraphQL input type `AddSubIssueInput`. */
-export const AddSubIssueInputSchema = Schema.Struct({
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
+export interface AddSubIssueInput {
+  readonly clientMutationId?: string | null | undefined
+  readonly issueId: GitHubID
+  readonly replaceParent?: boolean | null | undefined
+  readonly subIssueId?: GitHubID | null | undefined
+  readonly subIssueUrl?: string | null | undefined
+}
+export const AddSubIssueInputSchema: Schema.Codec<AddSubIssueInput> = codecStruct<AddSubIssueInput>({
+  clientMutationId: optCodec(nullableCodec(str)),
   issueId: GitHubID,
-  replaceParent: Schema.optional(Schema.NullOr(Schema.Boolean)),
-  subIssueId: Schema.optional(Schema.NullOr(GitHubID)),
-  subIssueUrl: Schema.optional(Schema.NullOr(Schema.String))
+  replaceParent: optCodec(nullableCodec(bool)),
+  subIssueId: optCodec(nullableCodec(GitHubID)),
+  subIssueUrl: optCodec(nullableCodec(str))
 })
-export type AddSubIssueInput = typeof AddSubIssueInputSchema.Type
 
 /** GraphQL input type `RemoveSubIssueInput`. */
-export const RemoveSubIssueInputSchema = Schema.Struct({
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
+export interface RemoveSubIssueInput {
+  readonly clientMutationId?: string | null | undefined
+  readonly issueId: GitHubID
+  readonly subIssueId: GitHubID
+}
+export const RemoveSubIssueInputSchema: Schema.Codec<RemoveSubIssueInput> = codecStruct<RemoveSubIssueInput>({
+  clientMutationId: optCodec(nullableCodec(str)),
   issueId: GitHubID,
   subIssueId: GitHubID
 })
-export type RemoveSubIssueInput = typeof RemoveSubIssueInputSchema.Type
 
 /** GraphQL input type `AddBlockedByInput`. */
-export const AddBlockedByInputSchema = Schema.Struct({
+export interface AddBlockedByInput {
+  readonly blockingIssueId: GitHubID
+  readonly clientMutationId?: string | null | undefined
+  readonly issueId: GitHubID
+}
+export const AddBlockedByInputSchema: Schema.Codec<AddBlockedByInput> = codecStruct<AddBlockedByInput>({
   blockingIssueId: GitHubID,
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
+  clientMutationId: optCodec(nullableCodec(str)),
   issueId: GitHubID
 })
-export type AddBlockedByInput = typeof AddBlockedByInputSchema.Type
 
 /** GraphQL input type `RemoveBlockedByInput`. */
-export const RemoveBlockedByInputSchema = Schema.Struct({
+export interface RemoveBlockedByInput {
+  readonly blockingIssueId: GitHubID
+  readonly clientMutationId?: string | null | undefined
+  readonly issueId: GitHubID
+}
+export const RemoveBlockedByInputSchema: Schema.Codec<RemoveBlockedByInput> = codecStruct<RemoveBlockedByInput>({
   blockingIssueId: GitHubID,
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
+  clientMutationId: optCodec(nullableCodec(str)),
   issueId: GitHubID
 })
-export type RemoveBlockedByInput = typeof RemoveBlockedByInputSchema.Type
 
 /** GraphQL input type `AddLabelsToLabelableInput`. */
-export const AddLabelsToLabelableInputSchema = Schema.Struct({
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
-  labelIds: Schema.optional(Schema.NullOr(Schema.Array(GitHubID))),
+export interface AddLabelsToLabelableInput {
+  readonly clientMutationId?: string | null | undefined
+  readonly labelIds?: ReadonlyArray<GitHubID> | null | undefined
+  readonly labelableId: GitHubID
+  readonly labels?: ReadonlyArray<LabelUpdateInput> | null | undefined
+}
+export const AddLabelsToLabelableInputSchema: Schema.Codec<AddLabelsToLabelableInput> = codecStruct<AddLabelsToLabelableInput>({
+  clientMutationId: optCodec(nullableCodec(str)),
+  labelIds: optCodec(nullableCodec(listCodec(GitHubID))),
   labelableId: GitHubID,
-  labels: Schema.optional(Schema.NullOr(Schema.Array(LabelUpdateInputSchema)))
+  labels: optCodec(nullableCodec(listCodec(LabelUpdateInputSchema)))
 })
-export type AddLabelsToLabelableInput = typeof AddLabelsToLabelableInputSchema.Type
 
 /** GraphQL input type `RemoveLabelsFromLabelableInput`. */
-export const RemoveLabelsFromLabelableInputSchema = Schema.Struct({
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
-  labelIds: Schema.Array(GitHubID),
+export interface RemoveLabelsFromLabelableInput {
+  readonly clientMutationId?: string | null | undefined
+  readonly labelIds: ReadonlyArray<GitHubID>
+  readonly labelableId: GitHubID
+}
+export const RemoveLabelsFromLabelableInputSchema: Schema.Codec<RemoveLabelsFromLabelableInput> = codecStruct<RemoveLabelsFromLabelableInput>({
+  clientMutationId: optCodec(nullableCodec(str)),
+  labelIds: listCodec(GitHubID),
   labelableId: GitHubID
 })
-export type RemoveLabelsFromLabelableInput = typeof RemoveLabelsFromLabelableInputSchema.Type
 
 /** GraphQL input type `CreatePullRequestInput`. */
-export const CreatePullRequestInputSchema = Schema.Struct({
-  baseRefName: Schema.String,
-  body: Schema.optional(Schema.NullOr(Schema.String)),
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
-  draft: Schema.optional(Schema.NullOr(Schema.Boolean)),
-  headRefName: Schema.String,
-  headRepositoryId: Schema.optional(Schema.NullOr(GitHubID)),
-  maintainerCanModify: Schema.optional(Schema.NullOr(Schema.Boolean)),
+export interface CreatePullRequestInput {
+  readonly baseRefName: string
+  readonly body?: string | null | undefined
+  readonly clientMutationId?: string | null | undefined
+  readonly draft?: boolean | null | undefined
+  readonly headRefName: string
+  readonly headRepositoryId?: GitHubID | null | undefined
+  readonly maintainerCanModify?: boolean | null | undefined
+  readonly repositoryId: GitHubID
+  readonly title: string
+}
+export const CreatePullRequestInputSchema: Schema.Codec<CreatePullRequestInput> = codecStruct<CreatePullRequestInput>({
+  baseRefName: str,
+  body: optCodec(nullableCodec(str)),
+  clientMutationId: optCodec(nullableCodec(str)),
+  draft: optCodec(nullableCodec(bool)),
+  headRefName: str,
+  headRepositoryId: optCodec(nullableCodec(GitHubID)),
+  maintainerCanModify: optCodec(nullableCodec(bool)),
   repositoryId: GitHubID,
-  title: Schema.String
+  title: str
 })
-export type CreatePullRequestInput = typeof CreatePullRequestInputSchema.Type
 
 /** GraphQL input type `UpdatePullRequestInput`. */
-export const UpdatePullRequestInputSchema = Schema.Struct({
-  assigneeIds: Schema.optional(Schema.NullOr(Schema.Array(GitHubID))),
-  baseRefName: Schema.optional(Schema.NullOr(Schema.String)),
-  body: Schema.optional(Schema.NullOr(Schema.String)),
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
-  labelIds: Schema.optional(Schema.NullOr(Schema.Array(GitHubID))),
-  maintainerCanModify: Schema.optional(Schema.NullOr(Schema.Boolean)),
-  milestoneId: Schema.optional(Schema.NullOr(GitHubID)),
-  projectIds: Schema.optional(Schema.NullOr(Schema.Array(GitHubID))),
+export interface UpdatePullRequestInput {
+  readonly assigneeIds?: ReadonlyArray<GitHubID> | null | undefined
+  readonly baseRefName?: string | null | undefined
+  readonly body?: string | null | undefined
+  readonly clientMutationId?: string | null | undefined
+  readonly labelIds?: ReadonlyArray<GitHubID> | null | undefined
+  readonly maintainerCanModify?: boolean | null | undefined
+  readonly milestoneId?: GitHubID | null | undefined
+  readonly projectIds?: ReadonlyArray<GitHubID> | null | undefined
+  readonly pullRequestId: GitHubID
+  readonly state?: PullRequestUpdateState | null | undefined
+  readonly title?: string | null | undefined
+}
+export const UpdatePullRequestInputSchema: Schema.Codec<UpdatePullRequestInput> = codecStruct<UpdatePullRequestInput>({
+  assigneeIds: optCodec(nullableCodec(listCodec(GitHubID))),
+  baseRefName: optCodec(nullableCodec(str)),
+  body: optCodec(nullableCodec(str)),
+  clientMutationId: optCodec(nullableCodec(str)),
+  labelIds: optCodec(nullableCodec(listCodec(GitHubID))),
+  maintainerCanModify: optCodec(nullableCodec(bool)),
+  milestoneId: optCodec(nullableCodec(GitHubID)),
+  projectIds: optCodec(nullableCodec(listCodec(GitHubID))),
   pullRequestId: GitHubID,
-  state: Schema.optional(Schema.NullOr(PullRequestUpdateStateSchema)),
-  title: Schema.optional(Schema.NullOr(Schema.String))
+  state: optCodec(nullableCodec(PullRequestUpdateStateSchema)),
+  title: optCodec(nullableCodec(str))
 })
-export type UpdatePullRequestInput = typeof UpdatePullRequestInputSchema.Type
 
 /** GraphQL input type `ConvertPullRequestToDraftInput`. */
-export const ConvertPullRequestToDraftInputSchema = Schema.Struct({
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
+export interface ConvertPullRequestToDraftInput {
+  readonly clientMutationId?: string | null | undefined
+  readonly pullRequestId: GitHubID
+}
+export const ConvertPullRequestToDraftInputSchema: Schema.Codec<ConvertPullRequestToDraftInput> = codecStruct<ConvertPullRequestToDraftInput>({
+  clientMutationId: optCodec(nullableCodec(str)),
   pullRequestId: GitHubID
 })
-export type ConvertPullRequestToDraftInput = typeof ConvertPullRequestToDraftInputSchema.Type
 
 /** GraphQL input type `MarkPullRequestReadyForReviewInput`. */
-export const MarkPullRequestReadyForReviewInputSchema = Schema.Struct({
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
+export interface MarkPullRequestReadyForReviewInput {
+  readonly clientMutationId?: string | null | undefined
+  readonly pullRequestId: GitHubID
+}
+export const MarkPullRequestReadyForReviewInputSchema: Schema.Codec<MarkPullRequestReadyForReviewInput> = codecStruct<MarkPullRequestReadyForReviewInput>({
+  clientMutationId: optCodec(nullableCodec(str)),
   pullRequestId: GitHubID
 })
-export type MarkPullRequestReadyForReviewInput = typeof MarkPullRequestReadyForReviewInputSchema.Type
 
 /** GraphQL input type `DraftPullRequestReviewComment`. */
-export const DraftPullRequestReviewCommentSchema = Schema.Struct({
-  body: Schema.String,
-  path: Schema.String,
-  position: Schema.Int
+export interface DraftPullRequestReviewComment {
+  readonly body: string
+  readonly path: string
+  readonly position: number
+}
+export const DraftPullRequestReviewCommentSchema: Schema.Codec<DraftPullRequestReviewComment> = codecStruct<DraftPullRequestReviewComment>({
+  body: str,
+  path: str,
+  position: int
 })
-export type DraftPullRequestReviewComment = typeof DraftPullRequestReviewCommentSchema.Type
 
 /** GraphQL input type `DraftPullRequestReviewThread`. */
-export const DraftPullRequestReviewThreadSchema = Schema.Struct({
-  body: Schema.String,
-  line: Schema.optional(Schema.NullOr(Schema.Int)),
-  path: Schema.optional(Schema.NullOr(Schema.String)),
-  side: Schema.optional(Schema.NullOr(DiffSideSchema)),
-  startLine: Schema.optional(Schema.NullOr(Schema.Int)),
-  startSide: Schema.optional(Schema.NullOr(DiffSideSchema))
+export interface DraftPullRequestReviewThread {
+  readonly body: string
+  readonly line?: number | null | undefined
+  readonly path?: string | null | undefined
+  readonly side?: DiffSide | null | undefined
+  readonly startLine?: number | null | undefined
+  readonly startSide?: DiffSide | null | undefined
+}
+export const DraftPullRequestReviewThreadSchema: Schema.Codec<DraftPullRequestReviewThread> = codecStruct<DraftPullRequestReviewThread>({
+  body: str,
+  line: optCodec(nullableCodec(int)),
+  path: optCodec(nullableCodec(str)),
+  side: optCodec(nullableCodec(DiffSideSchema)),
+  startLine: optCodec(nullableCodec(int)),
+  startSide: optCodec(nullableCodec(DiffSideSchema))
 })
-export type DraftPullRequestReviewThread = typeof DraftPullRequestReviewThreadSchema.Type
 
 /** GraphQL input type `AddPullRequestReviewInput`. */
-export const AddPullRequestReviewInputSchema = Schema.Struct({
-  body: Schema.optional(Schema.NullOr(Schema.String)),
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
-  comments: Schema.optional(Schema.NullOr(Schema.Array(Schema.NullOr(DraftPullRequestReviewCommentSchema)))),
-  commitOID: Schema.optional(Schema.NullOr(GitObjectID)),
-  event: Schema.optional(Schema.NullOr(PullRequestReviewEventSchema)),
+export interface AddPullRequestReviewInput {
+  readonly body?: string | null | undefined
+  readonly clientMutationId?: string | null | undefined
+  readonly comments?: ReadonlyArray<DraftPullRequestReviewComment | null> | null | undefined
+  readonly commitOID?: GitObjectID | null | undefined
+  readonly event?: PullRequestReviewEvent | null | undefined
+  readonly pullRequestId: GitHubID
+  readonly threads?: ReadonlyArray<DraftPullRequestReviewThread | null> | null | undefined
+}
+export const AddPullRequestReviewInputSchema: Schema.Codec<AddPullRequestReviewInput> = codecStruct<AddPullRequestReviewInput>({
+  body: optCodec(nullableCodec(str)),
+  clientMutationId: optCodec(nullableCodec(str)),
+  comments: optCodec(nullableCodec(listCodec(nullableCodec(DraftPullRequestReviewCommentSchema)))),
+  commitOID: optCodec(nullableCodec(GitObjectID)),
+  event: optCodec(nullableCodec(PullRequestReviewEventSchema)),
   pullRequestId: GitHubID,
-  threads: Schema.optional(Schema.NullOr(Schema.Array(Schema.NullOr(DraftPullRequestReviewThreadSchema))))
+  threads: optCodec(nullableCodec(listCodec(nullableCodec(DraftPullRequestReviewThreadSchema))))
 })
-export type AddPullRequestReviewInput = typeof AddPullRequestReviewInputSchema.Type
 
 /** GraphQL input type `ResolveReviewThreadInput`. */
-export const ResolveReviewThreadInputSchema = Schema.Struct({
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
-  resolutionReason: Schema.optional(Schema.NullOr(PullRequestReviewThreadResolutionReasonSchema)),
+export interface ResolveReviewThreadInput {
+  readonly clientMutationId?: string | null | undefined
+  readonly resolutionReason?: PullRequestReviewThreadResolutionReason | null | undefined
+  readonly threadId: GitHubID
+}
+export const ResolveReviewThreadInputSchema: Schema.Codec<ResolveReviewThreadInput> = codecStruct<ResolveReviewThreadInput>({
+  clientMutationId: optCodec(nullableCodec(str)),
+  resolutionReason: optCodec(nullableCodec(PullRequestReviewThreadResolutionReasonSchema)),
   threadId: GitHubID
 })
-export type ResolveReviewThreadInput = typeof ResolveReviewThreadInputSchema.Type
 
 /** GraphQL input type `UnresolveReviewThreadInput`. */
-export const UnresolveReviewThreadInputSchema = Schema.Struct({
-  clientMutationId: Schema.optional(Schema.NullOr(Schema.String)),
+export interface UnresolveReviewThreadInput {
+  readonly clientMutationId?: string | null | undefined
+  readonly threadId: GitHubID
+}
+export const UnresolveReviewThreadInputSchema: Schema.Codec<UnresolveReviewThreadInput> = codecStruct<UnresolveReviewThreadInput>({
+  clientMutationId: optCodec(nullableCodec(str)),
   threadId: GitHubID
 })
-export type UnresolveReviewThreadInput = typeof UnresolveReviewThreadInputSchema.Type

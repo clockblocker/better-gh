@@ -38,17 +38,24 @@ beforeAll(() => {
                   {
                     __typename: "Issue",
                     id: "I_900",
+                    databaseId: 900,
                     number: 900,
                     title: "Investigate moqx parser speedup",
                     state: "OPEN",
+                    stateReason: null,
                     url: "https://github.com/clockblocker/reflect-cpp/issues/900",
                     createdAt: "2026-12-01T00:00:00Z",
                     updatedAt: "2026-12-07T00:00:00Z",
+                    closedAt: null,
                     author: { login: "clockblocker" },
                     repository: { owner: { login: "clockblocker" }, name: "reflect-cpp" },
                     labels: { nodes: [{ name: "perf" }] },
                     assignees: { nodes: [] },
-                    comments: { totalCount: 2 }
+                    comments: { totalCount: 2 },
+                    parent: null,
+                    subIssuesSummary: { total: 0, completed: 0, percentCompleted: 0 },
+                    blockedBy: { nodes: [] },
+                    blocking: { nodes: [] }
                   }
                 ]
               },
@@ -102,7 +109,7 @@ beforeAll(() => {
                   nodes: [
                     {
                       id: "PR_301",
-                      databaseId: 301,
+                      fullDatabaseId: "301",
                       number: 301,
                       title: "Fix A",
                       state: "OPEN",
@@ -149,7 +156,7 @@ beforeAll(() => {
                     },
                     {
                       id: "PR_302",
-                      databaseId: 302,
+                      fullDatabaseId: "302",
                       number: 302,
                       title: "Cancelled false alarm PR",
                       state: "OPEN",
@@ -197,7 +204,7 @@ beforeAll(() => {
                     },
                     {
                       id: "PR_303",
-                      databaseId: 303,
+                      fullDatabaseId: "303",
                       number: 303,
                       title: "Green ready PR",
                       state: "OPEN",
@@ -263,6 +270,8 @@ beforeAll(() => {
                             state: "FAILURE",
                             contexts: {
                               totalCount: 1,
+                              checkRunCountsByState: null,
+                              statusContextCountsByState: null,
                               pageInfo: { hasNextPage: false, endCursor: null },
                               nodes: [
                                 {
@@ -271,6 +280,8 @@ beforeAll(() => {
                                   status: "COMPLETED",
                                   conclusion: "FAILURE",
                                   detailsUrl: "https://github.com/clockblocker/reflect-cpp/actions/runs/999/job/12345",
+                                  startedAt: null,
+                                  completedAt: null,
                                   checkSuite: { workflowRun: { event: "pull_request", runNumber: 1, workflow: { name: "macos" } } }
                                 }
                               ]
