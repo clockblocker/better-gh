@@ -1,0 +1,758 @@
+import { describe, expect, test } from "bun:test"
+import { Effect, Layer } from "effect"
+import { HttpClient, HttpClientResponse } from "effect/http"
+import { makeStaticAuthLayer } from "../src/services/Auth.ts"
+import { CacheStore, makeSqliteCacheLayer } from "../src/services/CacheStore.ts"
+import {
+  GitHubClient,
+  GitHubClientLive,
+  isCheckFailed,
+  isCheckPending
+} from "../src/services/GitHubClient.ts"
+import { makeMockRepoResolverLayer, RepoResolver } from "../src/services/RepoResolver.ts"
+import { WayfinderService, WayfinderServiceLive } from "../src/services/WayfinderService.ts"
+
+type MockHandler = (body: { query: string; variables?: Record<string, any> }, callIdx: number) => {
+  readonly status?: number
+  readonly headers?: Record<string, string>
+  readonly json: unknown
+}
+
+const makeTestLayer = (handler: MockHandler, remotes?: { origin?: { owner: string; name: string }; upstream?: { owner: string; name: string } }) => {
+  let callCount = 0
+  const calls: Array<{ query: string; variables?: Record<string, any> }> = []
+
+  const httpLayer = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) =>
+      Effect.sync(() => {
+        callCount++
+        const rawBody =
+          request.body._tag === "Uint8Array"
+            ? new TextDecoder().decode(request.body.body)
+            : "{}"
+        const parsed = JSON.parse(rawBody) as { query: string; variables?: Record<string, any> }
+        calls.push(parsed)
+        const reply = handler(parsed, callCount)
+        const webResp = new Response(JSON.stringify(reply.json), {
+          status: reply.status ?? 200,
+          headers: {
+            "content-type": "application/json",
+            "x-ratelimit-remaining": "4999",
+            ...(reply.headers ?? {})
+          }
+        })
+        return HttpClientResponse.fromWeb(request, webResp)
+      })
+    )
+  )
+
+  const repoLayer = makeMockRepoResolverLayer({
+    origin: remotes?.origin ?? { owner: "clockblocker", name: "reflect-cpp" },
+    upstream: remotes?.upstream,
+    all: {
+      ...(remotes?.origin ? { origin: remotes.origin } : { origin: { owner: "clockblocker", name: "reflect-cpp" } }),
+      ...(remotes?.upstream ? { upstream: remotes.upstream } : {})
+    }
+  })
+
+  const cacheLayer = makeSqliteCacheLayer(":memory:").pipe(Layer.orDie)
+  const base = Layer.mergeAll(httpLayer, makeStaticAuthLayer("test-token"), cacheLayer, repoLayer)
+  const ghLayer = GitHubClientLive.pipe(Layer.provide(base))
+  const wfLayer = WayfinderServiceLive.pipe(Layer.provide(Layer.merge(ghLayer, repoLayer)))
+  const fullLayer = Layer.mergeAll(base, ghLayer, wfLayer)
+
+  return { fullLayer, calls }
+}
+
+const rawIssueNode = (n: number, extra?: Record<string, unknown>) => ({
+  __typename: "Issue",
+  id: `I_${n}`,
+  databaseId: n * 100,
+  number: n,
+  title: `Ticket #${n}`,
+  state: "OPEN",
+  stateReason: null,
+  url: `https://github.com/clockblocker/reflect-cpp/issues/${n}`,
+  author: { login: "clockblocker" },
+  body: `## Question\nQuestion for #${n}`,
+  labels: { nodes: [{ name: "wayfinder:prototype" }] },
+  assignees: { nodes: [] },
+  createdAt: "2026-12-07T00:00:00Z",
+  updatedAt: "2026-12-07T00:00:00Z",
+  closedAt: null,
+  comments: { totalCount: 0, nodes: [] },
+  parent: null,
+  subIssuesSummary: { total: 0, completed: 0, percentCompleted: 0 },
+  blockedBy: { nodes: [] },
+  blocking: { nodes: [] },
+  ...extra
+})
+
+describe("Effect services integration (mocked HttpClient + in-memory SQLite)", () => {
+  test("batches cross-repo refs in 1 GraphQL call and handles partial NOT_FOUND gracefully", async () => {
+    const { fullLayer, calls } = makeTestLayer(() => ({
+      json: {
+        data: {
+          r0: { i0: rawIssueNode(275), i1: null },
+          r1: { i0: rawIssueNode(33, { url: "https://github.com/clockblocker/refl-cpp-workbench/issues/33" }) },
+          rateLimit: { remaining: 4990, cost: 1, resetAt: "2026-12-08T00:00:00Z" }
+        },
+        errors: [{ type: "NOT_FOUND", message: "Could not resolve 999", path: ["r0", "i1"] }]
+      }
+    }))
+
+    const program = Effect.gen(function* () {
+      const gh = yield* GitHubClient
+      const items = yield* gh.batchGetItems([
+        { repo: { owner: "clockblocker", name: "reflect-cpp" }, number: 275, hintKind: "unknown" },
+        { repo: { owner: "clockblocker", name: "reflect-cpp" }, number: 999, hintKind: "unknown" },
+        { repo: { owner: "clockblocker", name: "refl-cpp-workbench" }, number: 33, hintKind: "unknown" }
+      ])
+      const stats = yield* gh.getTelemetry
+      return { items, stats }
+    })
+
+    const { items, stats } = await Effect.runPromise(program.pipe(Effect.provide(fullLayer)))
+    expect(calls).toHaveLength(1)
+    expect(stats.apiCalls).toBe(1)
+    expect(items[0]?.kind).toBe("issue")
+    expect(items[1]?.kind).toBe("not_found")
+    expect(items[2]?.kind).toBe("issue")
+  })
+
+  test("retries transient HTTP 503 automatically with backoff", async () => {
+    const { fullLayer, calls } = makeTestLayer((_body, idx) => {
+      if (idx <= 2) {
+        return { status: 503, json: { message: "Service Unavailable" } }
+      }
+      return {
+        json: {
+          data: {
+            viewer: { id: "U_1", login: "clockblocker" },
+            rateLimit: { remaining: 4999, cost: 1, resetAt: "2026-12-08T00:00:00Z" }
+          }
+        }
+      }
+    })
+
+    const viewer = await Effect.runPromise(
+      Effect.gen(function* () {
+        const gh = yield* GitHubClient
+        return yield* gh.getViewer
+      }).pipe(Effect.provide(fullLayer))
+    )
+    expect(viewer.login).toBe("clockblocker")
+    expect(calls.length).toBe(3)
+  })
+
+  test("SQLite read cache serves hits with 0 API calls and invalidates on write", async () => {
+    const { fullLayer, calls } = makeTestLayer((body) => {
+      if (body.query.includes("addComment")) {
+        return {
+          json: {
+            data: {
+              addComment: { commentEdge: { node: { id: "C_1", url: "https://github.com/c/1" } } }
+            }
+          }
+        }
+      }
+      return {
+        json: {
+          data: {
+            r0: { i0: rawIssueNode(276) },
+            rateLimit: { remaining: 4990, cost: 1, resetAt: "2026-12-08T00:00:00Z" }
+          }
+        }
+      }
+    })
+
+    const repo = { owner: "clockblocker", name: "reflect-cpp" }
+    const stats = await Effect.runPromise(
+      Effect.gen(function* () {
+        const gh = yield* GitHubClient
+        // 1st call: live
+        yield* gh.batchGetItems([{ repo, number: 276, hintKind: "issue" }], { cacheTtlSeconds: 60 })
+        // 2nd call: cache hit!
+        yield* gh.batchGetItems([{ repo, number: 276, hintKind: "issue" }], { cacheTtlSeconds: 60 })
+        // Write invalidates repo cache!
+        yield* gh.addComment(repo, "I_276", "Resolution note")
+        // 3rd read: cache miss -> live!
+        yield* gh.batchGetItems([{ repo, number: 276, hintKind: "issue" }], { cacheTtlSeconds: 60 })
+        return yield* gh.getTelemetry
+      }).pipe(Effect.provide(fullLayer))
+    )
+
+    expect(calls).toHaveLength(3) // read 1 + addComment + read 3
+    expect(stats.cacheHits).toBe(1)
+    expect(stats.apiCalls).toBe(3)
+  })
+
+  test("closeIssueSafely posts comment even on ALREADY-CLOSED issues (never silently drops)", async () => {
+    const mutations: Array<string> = []
+    const { fullLayer } = makeTestLayer((body) => {
+      if (body.query.includes("addComment")) {
+        mutations.push("addComment")
+        return {
+          json: {
+            data: {
+              addComment: { commentEdge: { node: { id: "C_9", url: "https://github.com/c/9" } } }
+            }
+          }
+        }
+      }
+      if (body.query.includes("closeIssue")) {
+        mutations.push("closeIssue")
+        return { json: { data: { closeIssue: { issue: { id: "I_5", state: "CLOSED" } } } } }
+      }
+      return { json: { data: {} } }
+    })
+
+    const res = await Effect.runPromise(
+      Effect.gen(function* () {
+        const gh = yield* GitHubClient
+        return yield* gh.closeIssueSafely(
+          { owner: "clockblocker", name: "reflect-cpp" },
+          { id: "I_5", state: "CLOSED" },
+          { comment: "Post-close explanation that gh CLI would drop!" }
+        )
+      }).pipe(Effect.provide(fullLayer))
+    )
+
+    expect(res.commented).toBe(true)
+    expect(res.closedNow).toBe(false)
+    expect(mutations).toEqual(["addComment"])
+  })
+
+  test("RepoResolver fork safety blocks writing to upstream or mattpocock/skills unless --allow-external", async () => {
+    const { fullLayer } = makeTestLayer(() => ({ json: { data: {} } }), {
+      origin: { owner: "clockblocker", name: "reflect-cpp" },
+      upstream: { owner: "munich-data-engineering", name: "reflect-cpp" }
+    })
+
+    const exitUpstream = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const r = yield* RepoResolver
+        yield* r.assertWriteSafe({
+          target: { owner: "munich-data-engineering", name: "reflect-cpp" },
+          viewerLogin: "clockblocker",
+          allowExternal: false
+        })
+      }).pipe(Effect.provide(fullLayer))
+    )
+    expect(exitUpstream._tag).toBe("Failure")
+
+    const exitSkills = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const r = yield* RepoResolver
+        yield* r.assertWriteSafe({
+          target: { owner: "mattpocock", name: "skills" },
+          viewerLogin: "clockblocker",
+          allowExternal: false
+        })
+      }).pipe(Effect.provide(fullLayer))
+    )
+    expect(exitSkills._tag).toBe("Failure")
+
+    // Allowed on viewer's own fork or with allowExternal: true
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const r = yield* RepoResolver
+        yield* r.assertWriteSafe({
+          target: { owner: "clockblocker", name: "reflect-cpp" },
+          viewerLogin: "clockblocker",
+          allowExternal: false
+        })
+        yield* r.assertWriteSafe({
+          target: { owner: "munich-data-engineering", name: "reflect-cpp" },
+          viewerLogin: "clockblocker",
+          allowExternal: true
+        })
+      }).pipe(Effect.provide(fullLayer))
+    )
+  })
+
+  test("WayfinderService claim rejects already-claimed & blocked tickets and resolve updates parent map automatically", async () => {
+    const updatedBodies: Array<string> = []
+    const { fullLayer } = makeTestLayer((body) => {
+      if (body.query.includes("viewer {")) {
+        return { json: { data: { viewer: { id: "U_ME", login: "clockblocker" } } } }
+      }
+      if (body.query.includes("issueOrPullRequest(number: 276)")) {
+        return {
+          json: {
+            data: {
+              r0: {
+                i0: rawIssueNode(276, {
+                  assignees: { nodes: [{ login: "teammate" }] },
+                  parent: {
+                    number: 275,
+                    title: "Map #275",
+                    state: "OPEN",
+                    url: "https://github.com/clockblocker/reflect-cpp/issues/275"
+                  }
+                })
+              }
+            }
+          }
+        }
+      }
+      if (body.query.includes("issueOrPullRequest(number: 275)")) {
+        return {
+          json: {
+            data: {
+              r0: {
+                i0: rawIssueNode(275, {
+                  title: "Map #275",
+                  body: "## Destination\nShip.\n\n## Decisions so far\n<!-- index -->\n\n## Not yet specified\n- inline policy\n"
+                })
+              }
+            }
+          }
+        }
+      }
+      if (body.query.includes("addComment")) {
+        return { json: { data: { addComment: { commentEdge: { node: { id: "C_1", url: "u" } } } } } }
+      }
+      if (body.query.includes("closeIssue")) {
+        return { json: { data: { closeIssue: { issue: { id: "I_276", state: "CLOSED" } } } } }
+      }
+      if (body.query.includes("updateIssue")) {
+        updatedBodies.push(String(body.variables?.input?.body ?? ""))
+        return { json: { data: { updateIssue: { issue: { id: "I_275" } } } } }
+      }
+      return { json: { data: {} } }
+    })
+
+    const repo = { owner: "clockblocker", name: "reflect-cpp" }
+
+    // Claiming ticket assigned to teammate fails with ALREADY_CLAIMED
+    const claimExit = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const wf = yield* WayfinderService
+        return yield* wf.claim(repo, 276)
+      }).pipe(Effect.provide(fullLayer))
+    )
+    expect(claimExit._tag).toBe("Failure")
+
+    // Resolve auto-detects parent map #275, posts comment, closes, and patches map body!
+    const resolveRes = await Effect.runPromise(
+      Effect.gen(function* () {
+        const wf = yield* WayfinderService
+        return yield* wf.resolve(repo, 276, {
+          answer: "Detailed benchmark decision.",
+          gist: "Gate RFL_ALWAYS_INLINE at N<=4.",
+          clearFog: ["inline policy"]
+        })
+      }).pipe(Effect.provide(fullLayer))
+    )
+
+    expect(resolveRes.mapNumber).toBe(275)
+    expect(resolveRes.commented).toBe(true)
+    expect(resolveRes.closedNow).toBe(true)
+    expect(resolveRes.mapUpdated).toBe(true)
+    expect(resolveRes.removedFogCount).toBe(1)
+    expect(updatedBodies[0]).toContain(
+      "- [Ticket #276](https://github.com/clockblocker/reflect-cpp/issues/276): Gate RFL_ALWAYS_INLINE at N<=4."
+    )
+    expect(updatedBodies[0]).not.toContain("- inline policy")
+  })
+
+  test("WayfinderService chart: dry-run performs 0 API calls; --apply ensures labels, creates sub-issues with parentIssueId, rewrites @key refs, and batch-wires blockedBy", async () => {
+    let nextNum = 500
+    const createdInputs: Array<any> = []
+    const updatedBodies: Array<{ id: string; body: string }> = []
+    const blockedQueries: Array<string> = []
+    const createdLabels: Array<string> = []
+
+    const { fullLayer, calls } = makeTestLayer((body) => {
+      if (body.query.includes("viewer {")) {
+        return { json: { data: { viewer: { id: "U_ME", login: "clockblocker" } } } }
+      }
+      if (body.query.includes("nameWithOwner")) {
+        return {
+          json: {
+            data: {
+              repository: {
+                id: "R_1",
+                nameWithOwner: "clockblocker/reflect-cpp",
+                labels: { nodes: [{ id: "L_MAP", name: "wayfinder:map" }] }
+              }
+            }
+          }
+        }
+      }
+      if (body.query.includes("createLabel")) {
+        const name = String(body.variables?.input?.name)
+        createdLabels.push(name)
+        return {
+          json: {
+            data: { createLabel: { label: { id: `L_${name}`, name } } }
+          }
+        }
+      }
+      if (body.query.includes("createIssue")) {
+        const num = nextNum++
+        createdInputs.push(body.variables?.input)
+        return {
+          json: {
+            data: {
+              createIssue: {
+                issue: {
+                  id: `I_${num}`,
+                  number: num,
+                  title: body.variables?.input?.title,
+                  url: `https://github.com/clockblocker/reflect-cpp/issues/${num}`
+                }
+              }
+            }
+          }
+        }
+      }
+      if (body.query.includes("updateIssue")) {
+        updatedBodies.push({
+          id: String(body.variables?.input?.id),
+          body: String(body.variables?.input?.body)
+        })
+        return { json: { data: { updateIssue: { issue: { id: body.variables?.input?.id } } } } }
+      }
+      if (body.query.includes("addBlockedBy")) {
+        blockedQueries.push(body.query)
+        return { json: { data: { e0: { issue: { id: "I_502" } } } } }
+      }
+      return { json: { data: {} } }
+    })
+
+    const repo = { owner: "clockblocker", name: "reflect-cpp" }
+    const plan = {
+      title: "Map: Wave 3",
+      destination: "Finalize Wave 3",
+      tickets: [
+        { key: "audit", title: "Audit bottlenecks", type: "research" as const, question: "Where is time spent?" },
+        {
+          key: "proto",
+          title: "Prototype fix",
+          type: "prototype" as const,
+          question: "Using [@audit] (@audit), how fast is the fix?",
+          blockedBy: ["audit"]
+        }
+      ]
+    }
+
+    // Dry-run enforces fork safety (only viewer query, 0 write mutations!)
+    const dryRes = await Effect.runPromise(
+      Effect.gen(function* () {
+        const wf = yield* WayfinderService
+        return yield* wf.chart(repo, plan, { apply: false })
+      }).pipe(Effect.provide(fullLayer))
+    )
+    expect(dryRes.dryRun).toBe(true)
+    expect(createdInputs).toHaveLength(0)
+
+    // Dry-run on external upstream repo fails with ForkSafetyError!
+    const dryExternalExit = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const wf = yield* WayfinderService
+        return yield* wf.chart({ owner: "munich-data-engineering", name: "reflect-cpp" }, plan, {
+          apply: false
+        })
+      }).pipe(Effect.provide(fullLayer))
+    )
+    expect(dryExternalExit._tag).toBe("Failure")
+
+    // Apply writes map + sub-issues + cross-ref rewrite + blockedBy edge!
+    const applyRes = await Effect.runPromise(
+      Effect.gen(function* () {
+        const wf = yield* WayfinderService
+        return yield* wf.chart(repo, plan, { apply: true })
+      }).pipe(Effect.provide(fullLayer))
+    )
+    expect(applyRes.dryRun).toBe(false)
+    expect(applyRes.map.number).toBe(500)
+    expect(applyRes.tickets.map((t) => t.number)).toEqual([501, 502])
+    expect(applyRes.edgesWired).toBe(1)
+    expect(createdLabels.sort()).toEqual(["wayfinder:prototype", "wayfinder:research"])
+    // Child issues were created directly with native parentIssueId = map node id!
+    expect(createdInputs[1]?.parentIssueId).toBe("I_500")
+    expect(createdInputs[2]?.parentIssueId).toBe("I_500")
+    // Symbolic [@audit] and @audit were rewritten to real markdown link & #501!
+    expect(updatedBodies).toHaveLength(1)
+    expect(updatedBodies[0]?.body).toContain(
+      "[Audit bottlenecks](https://github.com/clockblocker/reflect-cpp/issues/501) (#501)"
+    )
+    expect(blockedQueries).toHaveLength(1)
+    expect(blockedQueries[0]).toContain(`issueId: "I_502", blockingIssueId: "I_501"`)
+  })
+
+  test("loadMapTree opportunistically seeds per-item SQLite cache for zero-API-call child zooms", async () => {
+    const { fullLayer, calls } = makeTestLayer(() => ({
+      json: {
+        data: {
+          repository: {
+            issue: {
+              ...rawIssueNode(275, { title: "Map #275", labels: { nodes: [{ name: "wayfinder:map" }] } }),
+              subIssues: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [rawIssueNode(276), rawIssueNode(277)]
+              }
+            }
+          },
+          rateLimit: { remaining: 4990, cost: 2, resetAt: "2026-12-08T00:00:00Z" }
+        }
+      }
+    }))
+
+    const repo = { owner: "clockblocker", name: "reflect-cpp" }
+    const { items, stats } = await Effect.runPromise(
+      Effect.gen(function* () {
+        const gh = yield* GitHubClient
+        yield* gh.loadMapTree(repo, 275, { depth: 1, includeChildBodies: true, comments: "none" })
+        // Follow-up batchGetItems for #276 & #277 with cacheTtlSeconds=60 should hit SQLite!
+        const items = yield* gh.batchGetItems(
+          [
+            { repo, number: 276, hintKind: "issue" },
+            { repo, number: 277, hintKind: "issue" }
+          ],
+          { includeBodies: true, comments: "none", cacheTtlSeconds: 60 }
+        )
+        const stats = yield* gh.getTelemetry
+        return { items, stats }
+      }).pipe(Effect.provide(fullLayer))
+    )
+
+    expect(calls).toHaveLength(1)
+    expect(stats.apiCalls).toBe(1)
+    expect(stats.cacheHits).toBe(2)
+    expect(items.map((i) => i.number)).toEqual([276, 277])
+  })
+
+  test("getPRChecks paginates past 100 contexts and isCheckFailed excludes QUEUED/IN_PROGRESS", async () => {
+    const { fullLayer, calls } = makeTestLayer((body) => {
+      const after = body.variables?.after
+      if (!after) {
+        return {
+          json: {
+            data: {
+              repository: {
+                pullRequest: {
+                  number: 274,
+                  title: "Big CI PR",
+                  url: "https://github.com/clockblocker/reflect-cpp/pull/274",
+                  commits: {
+                    nodes: [
+                      {
+                        commit: {
+                          oid: "4138f1bb",
+                          statusCheckRollup: {
+                            state: "FAILURE",
+                            contexts: {
+                              totalCount: 3,
+                              pageInfo: { hasNextPage: true, endCursor: "c1" },
+                              nodes: [
+                                { __typename: "CheckRun", name: "queued-job", status: "QUEUED", conclusion: null, detailsUrl: null },
+                                { __typename: "CheckRun", name: "passed-job", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: null }
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      return {
+        json: {
+          data: {
+            repository: {
+              pullRequest: {
+                number: 274,
+                title: "Big CI PR",
+                url: "https://github.com/clockblocker/reflect-cpp/pull/274",
+                commits: {
+                  nodes: [
+                    {
+                      commit: {
+                        oid: "4138f1bb",
+                        statusCheckRollup: {
+                          state: "FAILURE",
+                          contexts: {
+                            totalCount: 3,
+                            pageInfo: { hasNextPage: false, endCursor: null },
+                            nodes: [
+                              {
+                                __typename: "CheckRun",
+                                name: "macos-15-intel (tests)",
+                                status: "COMPLETED",
+                                conclusion: "FAILURE",
+                                detailsUrl: "https://github.com/clockblocker/reflect-cpp/actions/runs/100/job/987654"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    })
+
+    const res = await Effect.runPromise(
+      Effect.gen(function* () {
+        const gh = yield* GitHubClient
+        return yield* gh.getPRChecks({ owner: "clockblocker", name: "reflect-cpp" }, 274)
+      }).pipe(Effect.provide(fullLayer))
+    )
+
+    expect(calls).toHaveLength(2)
+    expect(res.rollup?.total).toBe(3)
+    expect(res.rollup?.fetched).toBe(3)
+    expect(res.rollup?.truncated).toBe(false)
+    expect(res.rollup?.failed).toBe(1)
+    expect(res.rollup?.pending).toBe(1)
+    const strictlyFailed = (res.rollup?.checks ?? []).filter(isCheckFailed)
+    const pending = (res.rollup?.checks ?? []).filter(isCheckPending)
+    expect(strictlyFailed.map((c) => c.name)).toEqual(["macos-15-intel (tests)"])
+    expect(strictlyFailed[0]?.jobId).toBe(987654)
+    expect(pending.map((c) => c.name)).toEqual(["queued-job"])
+  })
+
+  test("upsertCommentByMarker updates existing marker comment in-place instead of duplicating", async () => {
+    const ops: Array<string> = []
+    const { fullLayer } = makeTestLayer((body) => {
+      if (body.query.includes("issueOrPullRequest")) {
+        return {
+          json: {
+            data: {
+              r0: {
+                i0: rawIssueNode(209, {
+                  comments: {
+                    totalCount: 1,
+                    nodes: [
+                      {
+                        id: "IC_EXISTING",
+                        author: { login: "clockblocker" },
+                        body: "<!-- queue-sync -->\nOld content",
+                        createdAt: "2026-12-01T00:00:00Z",
+                        updatedAt: "2026-12-01T00:00:00Z",
+                        url: "https://github.com/clockblocker/reflect-cpp/issues/209#issuecomment-1"
+                      }
+                    ]
+                  }
+                })
+              }
+            }
+          }
+        }
+      }
+      if (body.query.includes("updateIssueComment")) {
+        ops.push(`update:${body.variables?.input?.id}`)
+        return {
+          json: {
+            data: {
+              updateIssueComment: {
+                issueComment: {
+                  id: "IC_EXISTING",
+                  url: "https://github.com/clockblocker/reflect-cpp/issues/209#issuecomment-1"
+                }
+              }
+            }
+          }
+        }
+      }
+      if (body.query.includes("addComment")) {
+        ops.push("add")
+        return { json: { data: { addComment: { commentEdge: { node: { id: "IC_NEW", url: "u" } } } } } }
+      }
+      return { json: { data: {} } }
+    })
+
+    const res = await Effect.runPromise(
+      Effect.gen(function* () {
+        const gh = yield* GitHubClient
+        return yield* gh.upsertCommentByMarker(
+          { owner: "clockblocker", name: "reflect-cpp" },
+          209,
+          "<!-- queue-sync -->",
+          "Updated manifest body"
+        )
+      }).pipe(Effect.provide(fullLayer))
+    )
+
+    expect(res.updated).toBe(true)
+    expect(res.id).toBe("IC_EXISTING")
+    expect(ops).toEqual(["update:IC_EXISTING"])
+  })
+
+  test("WayfinderService.resolveBatch resolves multiple tickets and updates map ONCE atomically + CacheStore.stats works", async () => {
+    const mapUpdates: Array<string> = []
+    const closedIds: Array<string> = []
+    const { fullLayer } = makeTestLayer((body) => {
+      if (body.query.includes("viewer {")) {
+        return { json: { data: { viewer: { id: "U_ME", login: "clockblocker" } } } }
+      }
+      if (body.query.includes("issueOrPullRequest")) {
+        return {
+          json: {
+            data: {
+              r0: {
+                i0: rawIssueNode(275, {
+                  title: "Map #275",
+                  body: "## Destination\nWave 2\n\n## Decisions so far\n<!-- idx -->\n\n## Out of scope\n<!-- oos -->\n"
+                }),
+                i1: rawIssueNode(276, { title: "Inline policy" }),
+                i2: rawIssueNode(286, { title: "Format cliffs" })
+              }
+            }
+          }
+        }
+      }
+      if (body.query.includes("addComment")) {
+        return { json: { data: { addComment: { commentEdge: { node: { id: "C_1", url: "u" } } } } } }
+      }
+      if (body.query.includes("closeIssue")) {
+        closedIds.push(String(body.variables?.input?.issueId))
+        return { json: { data: { closeIssue: { issue: { id: body.variables?.input?.issueId, state: "CLOSED" } } } } }
+      }
+      if (body.query.includes("updateIssue")) {
+        mapUpdates.push(String(body.variables?.input?.body ?? ""))
+        return { json: { data: { updateIssue: { issue: { id: "I_275" } } } } }
+      }
+      return { json: { data: {} } }
+    })
+
+    const { res, cacheStats } = await Effect.runPromise(
+      Effect.gen(function* () {
+        const wf = yield* WayfinderService
+        const cache = yield* CacheStore
+        yield* cache.set("k1", "clockblocker/reflect-cpp", { ok: true })
+        const cacheStats = yield* cache.stats
+        const res = yield* wf.resolveBatch(
+          { owner: "clockblocker", name: "reflect-cpp" },
+          275,
+          [
+            { ticket: 276, gist: "Gate RFL_ALWAYS_INLINE", answer: "Benchmarked" },
+            { ticket: 286, gist: "Deferred to Wave 3", outOfScope: true }
+          ]
+        )
+        return { res, cacheStats }
+      }).pipe(Effect.provide(fullLayer))
+    )
+
+    expect(cacheStats.entryCount).toBe(1)
+    expect(cacheStats.byRepo["clockblocker/reflect-cpp"]).toBe(1)
+    expect(closedIds.sort()).toEqual(["I_276", "I_286"])
+    expect(mapUpdates).toHaveLength(1) // ONE single atomic map edit!
+    expect(mapUpdates[0]).toContain("Gate RFL_ALWAYS_INLINE")
+    expect(mapUpdates[0]).toContain("Deferred to Wave 3")
+    expect(res.mapUpdated).toBe(true)
+    expect(res.ticketsResolved).toHaveLength(2)
+  })
+})

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+PLAYTEST_FEEDBACK.md
+.DS_Store

@@ -1,0 +1,162 @@
+{
+  "repo": "clockblocker/reflect-cpp",
+  "measuredAt": "2026-12-08T05:14:41.422Z",
+  "results": [
+    {
+      "id": "map-275-overview",
+      "name": "Map #275 + 11 sub-issues overview",
+      "notes": "Baseline runs 12 sequential `gh issue view` calls (still missing subIssues & blockedBy). better-gh returns map Destination, Fog, and all 11 tickets with live FRONTIER/BLOCKED status in 1 GraphQL call.",
+      "baseline": {
+        "elapsedMs": 8618,
+        "stdoutBytes": 29035,
+        "estTokens": 7259,
+        "processSpawns": 12,
+        "apiCalls": 12,
+        "cacheHits": 0,
+        "exitCode": 0
+      },
+      "betterGh": {
+        "elapsedMs": 754,
+        "stdoutBytes": 2748,
+        "estTokens": 687,
+        "processSpawns": 1,
+        "apiCalls": 1,
+        "cacheHits": 0,
+        "exitCode": 0
+      },
+      "speedupX": 11.43,
+      "apiCallReductionPct": 91.7,
+      "tokenReductionPct": 90.5
+    },
+    {
+      "id": "map-275-frontier",
+      "name": "Wayfinder frontier query (#275)",
+      "notes": "Baseline lists sub_issues then queries each child for assignees + blockedBy (filtering out closed blockers manually). better-gh computes the exact ordered frontier in 1 GraphQL call.",
+      "baseline": {
+        "elapsedMs": 8531,
+        "stdoutBytes": 121617,
+        "estTokens": 30405,
+        "processSpawns": 12,
+        "apiCalls": 12,
+        "cacheHits": 0,
+        "exitCode": 0
+      },
+      "betterGh": {
+        "elapsedMs": 687,
+        "stdoutBytes": 1714,
+        "estTokens": 429,
+        "processSpawns": 1,
+        "apiCalls": 1,
+        "cacheHits": 0,
+        "exitCode": 0
+      },
+      "speedupX": 12.42,
+      "apiCallReductionPct": 91.7,
+      "tokenReductionPct": 98.6
+    },
+    {
+      "id": "nested-map-84",
+      "name": "Nested 2-level map tree (#84, 23 issues)",
+      "notes": "Baseline requires 23 sequential API calls (1 root + 5 submaps + 17 leaves). better-gh hydrates the entire 2-level tree in 2 batched GraphQL calls.",
+      "baseline": {
+        "elapsedMs": 16877,
+        "stdoutBytes": 242779,
+        "estTokens": 60695,
+        "processSpawns": 23,
+        "apiCalls": 23,
+        "cacheHits": 0,
+        "exitCode": 0
+      },
+      "betterGh": {
+        "elapsedMs": 1394,
+        "stdoutBytes": 4099,
+        "estTokens": 1025,
+        "processSpawns": 1,
+        "apiCalls": 2,
+        "cacheHits": 0,
+        "exitCode": 0
+      },
+      "speedupX": 12.11,
+      "apiCallReductionPct": 91.3,
+      "tokenReductionPct": 98.3
+    },
+    {
+      "id": "section-zoom-cold",
+      "name": "Extract 'Empirical Evidence' across 11 tickets (cold)",
+      "notes": "Extracts only the requested heading across #276..#286 in 1 GraphQL call instead of dumping 11 full JSON blobs.",
+      "baseline": {
+        "elapsedMs": 7214,
+        "stdoutBytes": 23290,
+        "estTokens": 5823,
+        "processSpawns": 11,
+        "apiCalls": 11,
+        "cacheHits": 0,
+        "exitCode": 0
+      },
+      "betterGh": {
+        "elapsedMs": 998,
+        "stdoutBytes": 10677,
+        "estTokens": 2670,
+        "processSpawns": 1,
+        "apiCalls": 1,
+        "cacheHits": 0,
+        "exitCode": 0
+      },
+      "speedupX": 7.23,
+      "apiCallReductionPct": 90.9,
+      "tokenReductionPct": 54.1
+    },
+    {
+      "id": "section-zoom-cached",
+      "name": "Follow-up 'Verified Locations' slice across 11 tickets (cached)",
+      "notes": "Local SQLite read cache seeded by prior read serves instant section re-slicing with 0 network calls.",
+      "baseline": {
+        "elapsedMs": 7214,
+        "stdoutBytes": 23290,
+        "estTokens": 5823,
+        "processSpawns": 11,
+        "apiCalls": 11,
+        "cacheHits": 0,
+        "exitCode": 0
+      },
+      "betterGh": {
+        "elapsedMs": 65,
+        "stdoutBytes": 9952,
+        "estTokens": 2488,
+        "processSpawns": 1,
+        "apiCalls": 0,
+        "cacheHits": 11,
+        "exitCode": 0
+      },
+      "speedupX": 110.98,
+      "apiCallReductionPct": 100,
+      "tokenReductionPct": 57.3
+    },
+    {
+      "id": "pr-274-deep",
+      "name": "Deep PR view (#274 + checks + review threads)",
+      "notes": "Baseline needs `gh pr view --json` PLUS a manual GraphQL query for unresolved review threads (and raw rollup dumps verbose JSON). better-gh returns everything cleanly in 1 call.",
+      "baseline": {
+        "elapsedMs": 3576,
+        "stdoutBytes": 107399,
+        "estTokens": 26850,
+        "processSpawns": 2,
+        "apiCalls": 2,
+        "cacheHits": 0,
+        "exitCode": 0
+      },
+      "betterGh": {
+        "elapsedMs": 696,
+        "stdoutBytes": 11429,
+        "estTokens": 2858,
+        "processSpawns": 1,
+        "apiCalls": 1,
+        "cacheHits": 0,
+        "exitCode": 0
+      },
+      "speedupX": 5.14,
+      "apiCallReductionPct": 50,
+      "tokenReductionPct": 89.4
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "name": "better-gh",
+  "version": "0.2.0",
+  "description": "An Effect-powered, agent-first GitHub CLI built with Bun — batched GraphQL, Wayfinder issue-graph ops, progressive disclosure, and safe mutations.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/clockblocker/better-gh.git"
+  },
+  "homepage": "https://github.com/clockblocker/better-gh#readme",
+  "keywords": [
+    "github",
+    "cli",
+    "effect",
+    "bun",
+    "wayfinder",
+    "agents",
+    "graphql"
+  ],
+  "type": "module",
+  "bin": {
+    "better-gh": "./src/bin.ts",
+    "bgh": "./src/bin.ts"
+  },
+  "scripts": {
+    "dev": "bun run src/bin.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "bench": "bun run bench/run.ts",
+    "build": "bun build src/bin.ts --compile --outfile dist/better-gh"
+  },
+  "dependencies": {
+    "@effect/platform-bun": "4.2.1",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}

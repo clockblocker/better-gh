@@ -1,0 +1,153 @@
+#!/usr/bin/env bun
+import { BunHttpClient, BunRuntime, BunServices } from "@effect/platform-bun"
+import { Cause, Effect, Layer } from "effect"
+import { CliError, CliOutput, Command } from "effect/cli"
+import { rootCommand } from "./cli/root.ts"
+import { formatAgentError, type BetterGhError } from "./errors.ts"
+import { AuthLive } from "./services/Auth.ts"
+import { CacheNoopLive, makeSqliteCacheLayer } from "./services/CacheStore.ts"
+import { GitHubClientLive } from "./services/GitHubClient.ts"
+import { RepoResolverLive } from "./services/RepoResolver.ts"
+import { WayfinderServiceLive } from "./services/WayfinderService.ts"
+
+const CacheLayer = makeSqliteCacheLayer().pipe(
+  Layer.catch(() => CacheNoopLive)
+)
+
+const wantsJsonError = process.argv.some(
+  (a, idx) =>
+    a === "--format=json" ||
+    a === "--format=jsonl" ||
+    ((a === "--format" || a === "-f") &&
+      (process.argv[idx + 1] === "json" || process.argv[idx + 1] === "jsonl"))
+)
+
+const inferHelpHint = (): string => {
+  const words: Array<string> = []
+  for (const arg of process.argv.slice(2)) {
+    if (arg.startsWith("-")) break
+    if (/^\d+$/.test(arg) || arg.includes("/") || arg.includes("#")) break
+    words.push(arg)
+    if (words.length >= 2) break
+  }
+  return words.length > 0
+    ? `Run \`bgh ${words.join(" ")} --help\` to inspect valid flags and usage.`
+    : "Run `bgh --help` or `bgh guide` for commands and usage."
+}
+
+// Concise, agent-friendly CLI formatting:
+// - Explicit `--help` omits noisy global/wizard flags and summarizes inherited flags.
+// - Parse errors (`InvalidInvocation`) print ONLY the concise error + 1-line usage + `--help` hint on stderr
+//   (never a 40-line help wall burying the actual error!).
+const AgentCliFormatter = CliOutput.layer(
+  CliOutput.defaultFormatter({
+    colors: false,
+    inheritedFlags: "summary",
+    globalFlags: "none"
+  })
+)
+
+const AgentCliPresenter = CliOutput.layerPresenter({
+  present: (event) => {
+    if (event._tag === "InvalidInvocation") {
+      return Effect.sync(() => {
+        const msgs = event.errors.map((e) => (e as any).message ?? String(e))
+        const firstTag = (event.errors[0] as any)?._tag ?? "InvalidInvocation"
+        const usage = event.helpDoc.usage
+        const hint = inferHelpHint()
+        if (wantsJsonError) {
+          process.stderr.write(
+            `${JSON.stringify(
+              { error: `CliParseError:${firstTag}`, message: msgs.join("; "), usage, hint },
+              null,
+              2
+            )}\n`
+          )
+        } else {
+          process.stderr.write(
+            `Error [CliParseError:${firstTag}]: ${msgs.join("; ")}\nUsage: ${usage}\nHint: ${hint}\n`
+          )
+        }
+      })
+    }
+    return CliOutput.defaultPresenter.present(event)
+  }
+})
+
+const BaseServices = Layer.mergeAll(
+  BunServices.layer,
+  BunHttpClient.layer,
+  AgentCliFormatter,
+  AgentCliPresenter,
+  AuthLive,
+  RepoResolverLive,
+  CacheLayer
+)
+
+const GitHubLayer = GitHubClientLive.pipe(Layer.provide(BaseServices))
+const WayfinderLayer = WayfinderServiceLive.pipe(
+  Layer.provide(Layer.merge(GitHubLayer, RepoResolverLive))
+)
+
+export const AppLayer = Layer.mergeAll(BaseServices, GitHubLayer, WayfinderLayer)
+
+const BETTER_GH_TAGS = new Set([
+  "GitHubAuthError",
+  "GitHubRateLimitError",
+  "GitHubHttpError",
+  "GitHubGraphQLError",
+  "GitHubNotFoundError",
+  "RepoResolutionError",
+  "ForkSafetyError",
+  "RefParseError",
+  "WayfinderConflictError",
+  "CacheError"
+])
+
+const isBetterGhError = (u: unknown): u is BetterGhError =>
+  typeof u === "object" &&
+  u !== null &&
+  "_tag" in u &&
+  typeof (u as any)._tag === "string" &&
+  BETTER_GH_TAGS.has((u as any)._tag)
+
+const program = Command.run(rootCommand, {
+  version: "0.2.0"
+}).pipe(
+  Effect.provide(AppLayer),
+  Effect.catchCause((cause) => {
+    const failure = Cause.squash(cause)
+    if (CliError.isCliError(failure)) {
+      // InvalidInvocation errors were already rendered concisely by AgentCliPresenter
+      if (failure._tag !== "ShowHelp") {
+        const msg = (failure as any).message ?? String(failure)
+        const hint = inferHelpHint()
+        if (wantsJsonError) {
+          process.stderr.write(
+            `${JSON.stringify({ error: `CliParseError:${failure._tag}`, message: msg, hint }, null, 2)}\n`
+          )
+        } else {
+          process.stderr.write(`Error [CliParseError:${failure._tag}]: ${msg}\nHint: ${hint}\n`)
+        }
+      }
+      process.exitCode = 1
+      return Effect.void
+    }
+    if (isBetterGhError(failure)) {
+      const formatted = formatAgentError(failure)
+      if (wantsJsonError) {
+        process.stderr.write(`${JSON.stringify(formatted, null, 2)}\n`)
+      } else {
+        process.stderr.write(`Error [${formatted.error}]: ${formatted.message}\n`)
+        if (formatted.hint) {
+          process.stderr.write(`Hint: ${formatted.hint}\n`)
+        }
+      }
+      process.exitCode = 1
+      return Effect.void
+    }
+    return Effect.failCause(cause)
+  })
+)
+
+BunRuntime.runMain(program, { disableErrorReporting: false })
