@@ -70,6 +70,18 @@ export class WayfinderConflictError extends Data.TaggedError("WayfinderConflictE
   readonly details?: Record<string, unknown>
 }> {}
 
+export class SyncConflictError extends Data.TaggedError("SyncConflictError")<{
+  readonly code:
+    | "INVALID_PLAN"
+    | "AMBIGUOUS_MARKER"
+    | "UNCLOSED_MARKER"
+    | "ORPHAN_END_MARKER"
+    | "KIND_MISMATCH"
+  readonly message: string
+  readonly hint: string
+  readonly details?: Record<string, unknown>
+}> {}
+
 export class CacheError extends Data.TaggedError("CacheError")<{
   readonly message: string
   readonly cause?: unknown
@@ -85,6 +97,7 @@ export type BetterGhError =
   | ForkSafetyError
   | RefParseError
   | WayfinderConflictError
+  | SyncConflictError
   | CacheError
 
 export const formatAgentError = (error: BetterGhError): {
@@ -156,6 +169,13 @@ export const formatAgentError = (error: BetterGhError): {
         hint: error.hint
       }
     case "WayfinderConflictError":
+      return {
+        error: `${error._tag}:${error.code}`,
+        message: error.message,
+        hint: error.hint,
+        details: error.details
+      }
+    case "SyncConflictError":
       return {
         error: `${error._tag}:${error.code}`,
         message: error.message,

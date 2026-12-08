@@ -29,9 +29,90 @@ const DASH_VALUE_FLAGS = new Set([
   "--body",
   "--answer",
   "--append-out-of-scope",
-  "--clear-fog"
+  "--clear-fog",
+  "--query"
 ])
 const KNOWN_META_FLAGS = new Set(["--help", "-h", "--version"])
+const KNOWN_EDIT_FLAGS = new Set([
+  "--title",
+  "-t",
+  "--body",
+  "-b",
+  "--body-file",
+  "--base",
+  "-B",
+  "--add-label",
+  "--remove-label",
+  "--ensure-labels",
+  "--ready",
+  "--draft",
+  "--add-assignee",
+  "--remove-assignee",
+  "--if-changed",
+  "--dry-run",
+  "--repo",
+  "-R",
+  "--format",
+  "-f",
+  "--cache",
+  "--fresh",
+  "--max-chars",
+  "--page",
+  "--stats",
+  "--allow-external",
+  "--help",
+  "-h",
+  "--version"
+])
+
+// Identify `bgh ... api graphql` even when shared flags precede the subcommand
+let isApiGraphql = false
+for (let i = 2; i < process.argv.length - 1; i++) {
+  if (process.argv[i] === "api" && process.argv[i + 1] === "graphql") {
+    isApiGraphql = true
+    break
+  }
+}
+
+// 1. For `bgh api graphql`, rewrite `-f k=v` / `-f=k=v` to `--raw-field=...` so `-f`
+//    matches `gh api graphql` instead of colliding with root shared `--format, -f`.
+if (isApiGraphql) {
+  for (let i = 2; i < process.argv.length; i++) {
+    const cur = process.argv[i]!
+    if (cur === "-f" && i + 1 < process.argv.length) {
+      const next = process.argv[i + 1]!
+      if (next.includes("=")) {
+        process.argv.splice(i, 2, `--raw-field=${next}`)
+      }
+    } else if (cur.startsWith("-f=") && cur.slice(3).includes("=")) {
+      process.argv[i] = `--raw-field=${cur.slice(3)}`
+    }
+  }
+}
+
+// 2. Support 2-argument `--replace-between <start> <end>` syntax cleanly by expanding into
+//    two repeatable `--replace-between=<val>` tokens when only one flag occurrence is present.
+const replaceBetweenCount = process.argv.filter(
+  (a) => a === "--replace-between" || a.startsWith("--replace-between=")
+).length
+if (replaceBetweenCount === 1) {
+  for (let i = 2; i < process.argv.length; i++) {
+    if (process.argv[i] === "--replace-between" && i + 2 < process.argv.length) {
+      const start = process.argv[i + 1]!
+      const end = process.argv[i + 2]!
+      const endLooksLikeFlag =
+        KNOWN_EDIT_FLAGS.has(end) ||
+        KNOWN_EDIT_FLAGS.has(end.split("=")[0] ?? "") ||
+        /^--[a-z]/.test(end)
+      if (!KNOWN_META_FLAGS.has(start) && !endLooksLikeFlag) {
+        process.argv.splice(i, 3, `--replace-between=${start}`, `--replace-between=${end}`)
+      }
+      break
+    }
+  }
+}
+
+// 3. Rewrite leading-dash values for string-valued flags so effect/cli treats them as values.
 for (let i = 2; i < process.argv.length - 1; i++) {
   const cur = process.argv[i]!
   const next = process.argv[i + 1]!
@@ -130,6 +211,7 @@ const BETTER_GH_TAGS = new Set([
   "ForkSafetyError",
   "RefParseError",
   "WayfinderConflictError",
+  "SyncConflictError",
   "CacheError"
 ])
 

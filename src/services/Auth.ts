@@ -4,8 +4,22 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { GitHubAuthError } from "../errors.ts"
 
+export type AuthSource =
+  | "env:BETTER_GH_TOKEN"
+  | "env:GH_TOKEN"
+  | "env:GITHUB_TOKEN"
+  | "gh-hosts"
+  | "gh-cli"
+  | "static"
+
+export interface ResolvedAuth {
+  readonly token: string
+  readonly source: AuthSource
+}
+
 export interface AuthServiceShape {
   readonly getToken: Effect.Effect<string, GitHubAuthError>
+  readonly resolveAuth: Effect.Effect<ResolvedAuth, GitHubAuthError>
 }
 
 export class AuthService extends Context.Service<AuthService, AuthServiceShape>()(
@@ -61,43 +75,66 @@ const runGhAuthToken = (): Effect.Effect<string | undefined, never> =>
 export const AuthLive: Layer.Layer<AuthService> = Layer.effect(
   AuthService,
   Effect.gen(function* () {
-    const cachedToken = yield* Ref.make<string | undefined>(undefined)
+    const cachedAuth = yield* Ref.make<ResolvedAuth | undefined>(undefined)
 
-    const resolveToken: Effect.Effect<string, GitHubAuthError> = Effect.gen(function* () {
-      const existing = yield* Ref.get(cachedToken)
+    const resolveAuth: Effect.Effect<ResolvedAuth, GitHubAuthError> = Effect.gen(function* () {
+      const existing = yield* Ref.get(cachedAuth)
       if (existing) return existing
 
-      const fromEnv =
-        process.env.BETTER_GH_TOKEN?.trim() ||
-        process.env.GH_TOKEN?.trim() ||
-        process.env.GITHUB_TOKEN?.trim()
+      const betterGhToken = process.env.BETTER_GH_TOKEN?.trim()
+      if (betterGhToken) {
+        const resolved: ResolvedAuth = { token: betterGhToken, source: "env:BETTER_GH_TOKEN" }
+        yield* Ref.set(cachedAuth, resolved)
+        return resolved
+      }
 
-      if (fromEnv) {
-        yield* Ref.set(cachedToken, fromEnv)
-        return fromEnv
+      const ghToken = process.env.GH_TOKEN?.trim()
+      if (ghToken) {
+        const resolved: ResolvedAuth = { token: ghToken, source: "env:GH_TOKEN" }
+        yield* Ref.set(cachedAuth, resolved)
+        return resolved
+      }
+
+      const githubToken = process.env.GITHUB_TOKEN?.trim()
+      if (githubToken) {
+        const resolved: ResolvedAuth = { token: githubToken, source: "env:GITHUB_TOKEN" }
+        yield* Ref.set(cachedAuth, resolved)
+        return resolved
       }
 
       const fromHosts = readGhHostsToken()
       if (fromHosts) {
-        yield* Ref.set(cachedToken, fromHosts)
-        return fromHosts
+        const resolved: ResolvedAuth = { token: fromHosts, source: "gh-hosts" }
+        yield* Ref.set(cachedAuth, resolved)
+        return resolved
       }
 
       const fromGhCli = yield* runGhAuthToken()
       if (fromGhCli) {
-        yield* Ref.set(cachedToken, fromGhCli)
-        return fromGhCli
+        const resolved: ResolvedAuth = { token: fromGhCli, source: "gh-cli" }
+        yield* Ref.set(cachedAuth, resolved)
+        return resolved
       }
 
       return yield* new GitHubAuthError({
         message: "No GitHub authentication token found.",
-        hint: "Set GH_TOKEN / GITHUB_TOKEN or authenticate with `gh auth login`."
+        hint: "Set BETTER_GH_TOKEN / GH_TOKEN / GITHUB_TOKEN, configure ~/.config/gh/hosts.yml, or authenticate with `gh auth login`."
       })
     })
 
-    return { getToken: resolveToken }
+    const getToken: Effect.Effect<string, GitHubAuthError> = resolveAuth.pipe(
+      Effect.map((r) => r.token)
+    )
+
+    return { getToken, resolveAuth }
   })
 )
 
-export const makeStaticAuthLayer = (token: string): Layer.Layer<AuthService> =>
-  Layer.succeed(AuthService, { getToken: Effect.succeed(token) })
+export const makeStaticAuthLayer = (
+  token: string,
+  source: AuthSource = "static"
+): Layer.Layer<AuthService> =>
+  Layer.succeed(AuthService, {
+    getToken: Effect.succeed(token),
+    resolveAuth: Effect.succeed({ token, source })
+  })

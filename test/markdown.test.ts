@@ -1,12 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import {
+  createUnifiedDiff,
   extractPreview,
   extractSections,
+  normalizeMarkdownForCompare,
   parseBodyBlockedBy,
   parseMapBody,
   parseMarkdownSections,
-  patchMapBodyForResolution
+  patchMapBodyForResolution,
+  replaceBetweenMarkers
 } from "../src/domain/markdown.ts"
 
 describe("markdown domain", () => {
@@ -176,5 +179,103 @@ describe("markdown domain", () => {
     expect(second.alreadyPresent).toBe(true)
     expect(second.appendedOutOfScopeCount).toBe(0)
     expect(second.body.match(/Legacy C\+\+17 ABI shim/g)?.length).toBe(1)
+  })
+
+  test("normalizeMarkdownForCompare normalizes CRLF and single trailing newline", () => {
+    expect(normalizeMarkdownForCompare("")).toBe("")
+    expect(normalizeMarkdownForCompare("\r\n\n")).toBe("")
+    expect(normalizeMarkdownForCompare("a\r\nb")).toBe("a\nb\n")
+    expect(normalizeMarkdownForCompare("a\nb\n\n\n")).toBe("a\nb\n")
+    expect(normalizeMarkdownForCompare("a\r\nb\r\n")).toBe(normalizeMarkdownForCompare("a\nb"))
+  })
+
+  test("replaceBetweenMarkers replaces delimited block, appends when absent, skips unchanged, and rejects broken markers", async () => {
+    const existing = [
+      "Manual notes before.",
+      "",
+      "<!-- bench-start -->",
+      "| bench | 10ms |",
+      "<!-- bench-end -->",
+      "",
+      "Manual notes after."
+    ].join("\n")
+
+    // 1. Replace existing block while preserving manual notes
+    const replaced = await Effect.runPromise(
+      replaceBetweenMarkers(existing, "<!-- bench-start -->", "<!-- bench-end -->", "| bench | 7ms |")
+    )
+    expect(replaced.mode).toBe("replaced")
+    expect(replaced.changed).toBe(true)
+    expect(replaced.body).toContain("Manual notes before.")
+    expect(replaced.body).toContain("Manual notes after.")
+    expect(replaced.body).toContain("<!-- bench-start -->\n| bench | 7ms |\n<!-- bench-end -->")
+
+    // 2. Re-running with identical content (or already-wrapped + CRLF) reports changed: false
+    const noop1 = await Effect.runPromise(
+      replaceBetweenMarkers(
+        replaced.body,
+        "<!-- bench-start -->",
+        "<!-- bench-end -->",
+        "| bench | 7ms |\r\n"
+      )
+    )
+    expect(noop1.changed).toBe(false)
+
+    const noop2 = await Effect.runPromise(
+      replaceBetweenMarkers(
+        replaced.body,
+        "<!-- bench-start -->",
+        "<!-- bench-end -->",
+        "<!-- bench-start -->\r\n| bench | 7ms |\r\n<!-- bench-end -->"
+      )
+    )
+    expect(noop2.changed).toBe(false)
+    expect(noop2.body.match(/<!-- bench-start -->/g)?.length).toBe(1)
+
+    // 3. Appends cleanly when markers are absent
+    const appended = await Effect.runPromise(
+      replaceBetweenMarkers(
+        "Human summary only.",
+        "<!-- bench-start -->",
+        "<!-- bench-end -->",
+        "row 1"
+      )
+    )
+    expect(appended.mode).toBe("appended")
+    expect(appended.changed).toBe(true)
+    expect(appended.body).toBe(
+      "Human summary only.\n\n<!-- bench-start -->\nrow 1\n<!-- bench-end -->\n"
+    )
+
+    // 4. Rejects unclosed start marker and orphan end marker
+    const unclosed = await Effect.runPromiseExit(
+      replaceBetweenMarkers("<!-- bench-start -->\nno end", "<!-- bench-start -->", "<!-- bench-end -->", "x")
+    )
+    expect(unclosed._tag).toBe("Failure")
+
+    const orphan = await Effect.runPromiseExit(
+      replaceBetweenMarkers("no start\n<!-- bench-end -->", "<!-- bench-start -->", "<!-- bench-end -->", "x")
+    )
+    expect(orphan._tag).toBe("Failure")
+  })
+
+  test("createUnifiedDiff returns empty string for equivalent markdown and valid unified hunks on drift", () => {
+    expect(createUnifiedDiff("line1\r\nline2", "line1\nline2\n\n", "repo#1:body")).toBe("")
+
+    const diff = createUnifiedDiff(
+      "line1\nline2\nold\nline4\n",
+      "line1\nline2\nnew\nline4\n",
+      "clockblocker/reflect-cpp#209:body"
+    )
+    expect(diff).toContain("--- a/clockblocker/reflect-cpp#209:body")
+    expect(diff).toContain("+++ b/clockblocker/reflect-cpp#209:body")
+    expect(diff).toContain("@@ -1,4 +1,4 @@")
+    expect(diff).toContain("-old")
+    expect(diff).toContain("+new")
+
+    const createDiff = createUnifiedDiff("", "<!-- tag -->\nhello\n", "repo#209:comment:agents")
+    expect(createDiff).toContain("@@ -0,0 +1,2 @@")
+    expect(createDiff).toContain("+<!-- tag -->")
+    expect(createDiff).toContain("+hello")
   })
 })

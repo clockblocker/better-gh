@@ -1,6 +1,10 @@
 import { Effect, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import type { CheckItem, NormalizedPullRequest, PRFileItem } from "../../domain/issue.ts"
+import {
+  normalizeMarkdownForCompare,
+  replaceBetweenMarkers
+} from "../../domain/markdown.ts"
 import { formatRepo, parseRefSpecs, parseSingleRef } from "../../domain/ref.ts"
 import { WAYFINDER_LABELS } from "../../domain/wayfinder.ts"
 import { GitHubNotFoundError, RefParseError } from "../../errors.ts"
@@ -1299,6 +1303,18 @@ const prEditCommand = Command.make(
       Flag.optional,
       Flag.withDescription("Read new PR body from file or '-' for stdin.")
     ),
+    replaceBetween: Flag.String("replace-between").pipe(
+      Flag.atLeast(0),
+      Flag.withDescription(
+        "Targeted body block upsert (`--replace-between <start> <end>`): replaces content between markers inclusive, or appends if absent, skipping write if unchanged."
+      )
+    ),
+    ifChanged: Flag.Boolean("if-changed").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription(
+        "Skip body/title/base/draft mutation when normalized content matches existing PR."
+      )
+    ),
     base: Flag.String("base").pipe(
       Flag.withAlias("B"),
       Flag.optional,
@@ -1364,11 +1380,36 @@ const prEditCommand = Command.make(
 
       const title = Option.getOrUndefined(config.title)
       const body = yield* readTextInput(config.body, config.bodyFile, "body")
+      const replaceBetween = config.replaceBetween
       const base = Option.getOrUndefined(config.base)
       const addLabelsList = parseCommaList(config.addLabel)
       const removeLabelsList = parseCommaList(config.removeLabel)
       const addAssigneesList = parseCommaList(config.addAssignee)
       const removeAssigneesList = parseCommaList(config.removeAssignee)
+
+      if (replaceBetween.length > 0 && replaceBetween.length !== 2) {
+        return yield* new RefParseError({
+          input: replaceBetween.join(" "),
+          message: "--replace-between requires exactly two markers: <start> and <end>.",
+          hint: "Pass `--replace-between '<!-- start -->' '<!-- end -->'` together with --body or --body-file."
+        })
+      }
+      if (replaceBetween.length === 2) {
+        if (!replaceBetween[0] || !replaceBetween[1]) {
+          return yield* new RefParseError({
+            input: "--replace-between",
+            message: "--replace-between markers must be non-empty strings.",
+            hint: "Pass non-empty <start> and <end> markers."
+          })
+        }
+        if (body === undefined) {
+          return yield* new RefParseError({
+            input: "--replace-between",
+            message: "--replace-between requires --body or --body-file.",
+            hint: "Pass --body '...' or --body-file path.md (or '-') for the block content."
+          })
+        }
+      }
 
       if (
         title === undefined &&
@@ -1388,7 +1429,10 @@ const prEditCommand = Command.make(
         })
       }
 
-      if (config.dryRun) {
+      const needsExistingBody =
+        replaceBetween.length === 2 || (config.ifChanged && body !== undefined)
+
+      if (config.dryRun && !needsExistingBody && !config.ifChanged) {
         const preview = {
           dryRun: true,
           repo: formatRepo(repo),
@@ -1412,7 +1456,7 @@ const prEditCommand = Command.make(
       }
 
       const [item] = yield* gh.batchGetItems([resolved!], {
-        includeBodies: false,
+        includeBodies: needsExistingBody,
         comments: "none",
         cacheTtlSeconds: 0
       })
@@ -1423,11 +1467,86 @@ const prEditCommand = Command.make(
         })
       }
 
-      if (title !== undefined || body !== undefined || base !== undefined) {
-        yield* gh.updatePullRequest(repo, item.id, { title, body, baseRefName: base })
+      let nextBody = body
+      let bodyChanged = body !== undefined
+      let replaceMode: "replaced" | "appended" | undefined
+      if (body !== undefined && replaceBetween.length === 2) {
+        const res = yield* replaceBetweenMarkers(
+          item.body,
+          replaceBetween[0]!,
+          replaceBetween[1]!,
+          body
+        )
+        nextBody = res.body
+        bodyChanged = res.changed
+        replaceMode = res.mode
+      } else if (body !== undefined && config.ifChanged) {
+        bodyChanged =
+          normalizeMarkdownForCompare(item.body) !== normalizeMarkdownForCompare(body)
       }
-      if (config.ready) yield* gh.setPullRequestDraft(repo, item.id, false)
-      if (config.draft) yield* gh.setPullRequestDraft(repo, item.id, true)
+
+      const titleChanged =
+        title !== undefined && (!config.ifChanged || title !== item.title)
+      const baseChanged =
+        base !== undefined && (!config.ifChanged || base !== item.baseRefName)
+      const readyChanged = config.ready && (!config.ifChanged || item.isDraft)
+      const draftChanged = config.draft && (!config.ifChanged || !item.isDraft)
+
+      if (config.dryRun) {
+        const preview = {
+          dryRun: true,
+          repo: formatRepo(repo),
+          pr: resolved!.number,
+          action:
+            titleChanged ||
+            bodyChanged ||
+            baseChanged ||
+            readyChanged ||
+            draftChanged ||
+            addLabelsList.length > 0 ||
+            removeLabelsList.length > 0 ||
+            addAssigneesList.length > 0 ||
+            removeAssigneesList.length > 0
+              ? "would_update"
+              : "unchanged",
+          titleChanged,
+          bodyChanged,
+          baseChanged,
+          ...(replaceMode ? { replaceMode } : {}),
+          bodyChars: nextBody !== undefined ? nextBody.length : null,
+          base: base ?? null,
+          draftTransition: readyChanged ? "ready" : draftChanged ? "draft" : null,
+          addLabels: addLabelsList,
+          removeLabels: removeLabelsList,
+          addAssignees: addAssigneesList,
+          removeAssignees: removeAssigneesList
+        }
+        yield* emitOutput(
+          shared.format === "compact"
+            ? `[DRY-RUN] Edit PR ${formatRepo(repo)}#${resolved!.number}: action=${preview.action}, title=${titleChanged ? "update" : "unchanged"}, body=${bodyChanged ? `${nextBody?.length ?? 0}c${replaceMode ? ` (${replaceMode})` : ""}` : "unchanged"}`
+            : JSON.stringify(preview, null, 2),
+          shared
+        )
+        return
+      }
+
+      let didMutate = false
+      if (titleChanged || bodyChanged || baseChanged) {
+        yield* gh.updatePullRequest(repo, item.id, {
+          ...(titleChanged ? { title } : {}),
+          ...(bodyChanged ? { body: nextBody } : {}),
+          ...(baseChanged ? { baseRefName: base } : {})
+        })
+        didMutate = true
+      }
+      if (readyChanged) {
+        yield* gh.setPullRequestDraft(repo, item.id, false)
+        didMutate = true
+      }
+      if (draftChanged) {
+        yield* gh.setPullRequestDraft(repo, item.id, true)
+        didMutate = true
+      }
 
       if (addLabelsList.length > 0 || removeLabelsList.length > 0) {
         let labelMap: Readonly<Record<string, string>>
@@ -1448,8 +1567,14 @@ const prEditCommand = Command.make(
         const removeIds = removeLabelsList
           .map((l) => labelMap[l.toLowerCase()])
           .filter((id): id is string => Boolean(id))
-        if (addIds.length > 0) yield* gh.addLabels(repo, item.id, addIds)
-        if (removeIds.length > 0) yield* gh.removeLabels(repo, item.id, removeIds)
+        if (addIds.length > 0) {
+          yield* gh.addLabels(repo, item.id, addIds)
+          didMutate = true
+        }
+        if (removeIds.length > 0) {
+          yield* gh.removeLabels(repo, item.id, removeIds)
+          didMutate = true
+        }
       }
 
       if (addAssigneesList.length > 0 || removeAssigneesList.length > 0) {
@@ -1460,14 +1585,31 @@ const prEditCommand = Command.make(
         const removeIds = removeAssigneesList
           .map((u) => userIds[u.replace(/^@/, "").toLowerCase()])
           .filter((id): id is string => Boolean(id))
-        if (addIds.length > 0) yield* gh.addAssignees(repo, item.id, addIds)
-        if (removeIds.length > 0) yield* gh.removeAssignees(repo, item.id, removeIds)
+        if (addIds.length > 0) {
+          yield* gh.addAssignees(repo, item.id, addIds)
+          didMutate = true
+        }
+        if (removeIds.length > 0) {
+          yield* gh.removeAssignees(repo, item.id, removeIds)
+          didMutate = true
+        }
       }
 
       yield* emitOutput(
         shared.format === "compact"
-          ? `Updated PR #${item.number}: ${item.url}`
-          : JSON.stringify({ updated: true, number: item.number, url: item.url }, null, 2),
+          ? `${didMutate ? "Updated" : "Unchanged"} PR #${item.number}: ${item.url}`
+          : JSON.stringify(
+              {
+                updated: didMutate,
+                unchanged: !didMutate,
+                action: didMutate ? "updated" : "unchanged",
+                ...(replaceMode ? { replaceMode } : {}),
+                number: item.number,
+                url: item.url
+              },
+              null,
+              2
+            ),
         shared
       )
     })

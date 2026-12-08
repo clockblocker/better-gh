@@ -78,19 +78,30 @@ bgh pr diff 209 -R clockblocker/reflect-cpp --file include/rfl/Tuple.hpp --max-c
 bgh pr checks clockblocker/reflect-cpp#209,210,274 --failed-only --dedupe --logs
 bgh job 146906632611 -R clockblocker/reflect-cpp --logs --grep "fatal error"
 
-# Safe Wayfinder, Issue & PR mutations (fork/external safety fires on --dry-run AND live!)
+# Safe Wayfinder, Issue, PR & Declarative Batch Sync mutations (fork/external safety fires on --dry-run AND live!)
 bgh map claim 276 && bgh map unclaim 276
 bgh map resolve 276 --gist "Gate RFL_ALWAYS_INLINE at size_ <= 4" --answer-file answer.md --dry-run
 bgh map resolve-batch 275 --from decisions.json --dry-run
 bgh map chart --from plan.json --apply
-bgh issue edit 36 --remove-label needs-triage --add-label ready-for-agent
-bgh issue comment 209 --marker "<!-- queue-sync -->" --upsert --body-file sync.md
+bgh issue list -R clockblocker/refl-cpp-workbench --all --marker "<!-- tracked-bench-consumer: sqlgen -->"
+bgh issue edit 36 --remove-label needs-triage --add-label ready-for-agent --if-changed
+bgh issue edit 36 --replace-between "<!-- bench-start -->" "<!-- bench-end -->" --body-file bench.md
+bgh issue comment 209 --marker "<!-- queue-sync -->" --upsert --if-changed --strict-marker --body-file sync.md
+bgh sync --from sync-plan.json --check           # unified diff + exit code 1 on drift
+bgh sync --from sync-plan.json --dry-run         # fork safety + preview diffs
+bgh sync --from sync-plan.json --format json     # batched GraphQL sync, skips unchanged
 bgh pr create --title "..." --base main --head feat/x --body-file desc.md --draft
-bgh pr edit 274 --body-file desc.md --ready --add-label perf
+bgh pr edit 274 --body-file desc.md --if-changed --ready --add-label perf
 bgh pr review 274 --event approve --body "LGTM"
 
-# Search issues/PRs with --type, --state, --label filters & auto-pagination
+# Auth, raw GraphQL escape hatch & Search
+bgh auth token
+bgh auth status --format json
+bgh api graphql -f query='query($o:String!,$n:String!){repository(owner:$o,name:$n){stargazerCount}}' -f o=clockblocker -f n=better-gh
 bgh search "moqx" -R clockblocker/reflect-cpp --type issue --state open
+
+# Scoped write allowlist config (repo-local .bgh.json up to git root, or ~/.config/bgh/config.json):
+# { "allowedWriteRepos": ["clockblocker/refl-cpp-workbench", "clockblocker/reflect-cpp"] }
 
 # Cache status & Wayfinder docs/agents/issue-tracker.md generator
 bgh cache stats

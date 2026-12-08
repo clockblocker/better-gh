@@ -1,5 +1,5 @@
 import { Effect } from "effect"
-import { WayfinderConflictError } from "../errors.ts"
+import { SyncConflictError, WayfinderConflictError } from "../errors.ts"
 
 export interface MarkdownSection {
   readonly heading: string
@@ -414,4 +414,277 @@ export const renderWayfinderMapBody = (spec: {
   }
 
   return `${parts.join("\n")}\n`
+}
+
+/**
+ * Normalize markdown for idempotent comparison:
+ * converts CRLF/CR to LF and ensures a single trailing newline (empty stays empty).
+ */
+export const normalizeMarkdownForCompare = (text: string): string => {
+  const lf = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
+  const trimmedEnd = lf.replace(/\n+$/, "")
+  return trimmedEnd.length === 0 ? "" : `${trimmedEnd}\n`
+}
+
+export interface ReplaceBetweenResult {
+  readonly body: string
+  readonly changed: boolean
+  readonly mode: "replaced" | "appended"
+}
+
+/**
+ * Replace content between `<startMarker>` and `<endMarker>` (inclusive) inside an issue/PR body,
+ * or append the delimited block cleanly at the end if absent.
+ * Preserves unrelated manual notes outside the markers and detects no-op updates.
+ */
+export const replaceBetweenMarkers = (
+  existingBody: string,
+  startMarker: string,
+  endMarker: string,
+  replacement: string
+): Effect.Effect<ReplaceBetweenResult, SyncConflictError> =>
+  Effect.gen(function* () {
+    const normBody = existingBody.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
+    const normRepl = replacement.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
+    const trimmedRepl = normRepl.trim()
+    const alreadyWrapped =
+      trimmedRepl.startsWith(startMarker) && trimmedRepl.endsWith(endMarker)
+    const inner = normRepl.replace(/^\n+|\n+$/g, "")
+    const block = alreadyWrapped
+      ? trimmedRepl
+      : inner.length === 0
+        ? `${startMarker}\n${endMarker}`
+        : `${startMarker}\n${inner}\n${endMarker}`
+
+    const startIdx = normBody.indexOf(startMarker)
+    let nextBody: string
+    let mode: "replaced" | "appended"
+
+    if (startIdx !== -1) {
+      const endIdx = normBody.indexOf(endMarker, startIdx + startMarker.length)
+      if (endIdx === -1) {
+        return yield* new SyncConflictError({
+          code: "UNCLOSED_MARKER",
+          message: `Found start marker "${startMarker}" without matching end marker "${endMarker}".`,
+          hint: `Add the missing "${endMarker}" marker to the body before running --replace-between.`
+        })
+      }
+      nextBody =
+        normBody.slice(0, startIdx) + block + normBody.slice(endIdx + endMarker.length)
+      mode = "replaced"
+    } else {
+      if (normBody.includes(endMarker)) {
+        return yield* new SyncConflictError({
+          code: "ORPHAN_END_MARKER",
+          message: `Found end marker "${endMarker}" without matching start marker "${startMarker}".`,
+          hint: `Restore the missing "${startMarker}" marker or remove the orphan "${endMarker}".`
+        })
+      }
+      const trimmedExisting = normBody.replace(/\n+$/, "")
+      nextBody =
+        trimmedExisting.length === 0 ? `${block}\n` : `${trimmedExisting}\n\n${block}\n`
+      mode = "appended"
+    }
+
+    const changed =
+      normalizeMarkdownForCompare(normBody) !== normalizeMarkdownForCompare(nextBody)
+    return {
+      body: normalizeMarkdownForCompare(nextBody),
+      changed,
+      mode
+    }
+  })
+
+type DiffOp =
+  | { readonly type: "equal"; readonly line: string }
+  | { readonly type: "delete"; readonly line: string }
+  | { readonly type: "insert"; readonly line: string }
+
+const splitNormalizedLines = (text: string): ReadonlyArray<string> => {
+  const norm = normalizeMarkdownForCompare(text)
+  if (norm.length === 0) return []
+  return norm.slice(0, -1).split("\n")
+}
+
+const computeMyersOps = (
+  a: ReadonlyArray<string>,
+  b: ReadonlyArray<string>
+): ReadonlyArray<DiffOp> => {
+  const n = a.length
+  const m = b.length
+  if (n === 0) return b.map((line) => ({ type: "insert", line }))
+  if (m === 0) return a.map((line) => ({ type: "delete", line }))
+
+  const maxD = Math.min(n + m, 2000)
+  const offset = maxD
+  const v = new Int32Array(2 * maxD + 1)
+  const trace: Array<Int32Array> = []
+
+  let foundD = -1
+  for (let d = 0; d <= maxD; d++) {
+    trace.push(v.slice())
+    for (let k = -d; k <= d; k += 2) {
+      let x: number
+      if (k === -d || (k !== d && v[k - 1 + offset]! < v[k + 1 + offset]!)) {
+        x = v[k + 1 + offset]!
+      } else {
+        x = v[k - 1 + offset]! + 1
+      }
+      let y = x - k
+      while (x < n && y < m && a[x] === b[y]) {
+        x++
+        y++
+      }
+      v[k + offset] = x
+      if (x >= n && y >= m) {
+        foundD = d
+        break
+      }
+    }
+    if (foundD !== -1) break
+  }
+
+  if (foundD === -1) {
+    return [
+      ...a.map((line): DiffOp => ({ type: "delete", line })),
+      ...b.map((line): DiffOp => ({ type: "insert", line }))
+    ]
+  }
+
+  const revOps: Array<DiffOp> = []
+  let x = n
+  let y = m
+  for (let d = foundD; d > 0; d--) {
+    const prev = trace[d]!
+    const k = x - y
+    let prevK: number
+    if (k === -d || (k !== d && prev[k - 1 + offset]! < prev[k + 1 + offset]!)) {
+      prevK = k + 1
+    } else {
+      prevK = k - 1
+    }
+    const prevX = prev[prevK + offset]!
+    const prevY = prevX - prevK
+
+    while (x > prevX && y > prevY) {
+      revOps.push({ type: "equal", line: a[x - 1]! })
+      x--
+      y--
+    }
+    if (x === prevX) {
+      revOps.push({ type: "insert", line: b[y - 1]! })
+      y--
+    } else {
+      revOps.push({ type: "delete", line: a[x - 1]! })
+      x--
+    }
+  }
+  while (x > 0 && y > 0) {
+    revOps.push({ type: "equal", line: a[x - 1]! })
+    x--
+    y--
+  }
+
+  revOps.reverse()
+  return revOps
+}
+
+/**
+ * Generate a standard unified diff between two markdown strings (after normalizing line endings).
+ * Returns an empty string if the normalized inputs are identical.
+ */
+export const createUnifiedDiff = (
+  oldText: string,
+  newText: string,
+  label: string,
+  contextLines = 3
+): string => {
+  const oldLines = splitNormalizedLines(oldText)
+  const newLines = splitNormalizedLines(newText)
+
+  let prefix = 0
+  while (
+    prefix < oldLines.length &&
+    prefix < newLines.length &&
+    oldLines[prefix] === newLines[prefix]
+  ) {
+    prefix++
+  }
+
+  let suffix = 0
+  while (
+    suffix < oldLines.length - prefix &&
+    suffix < newLines.length - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix++
+  }
+
+  const midOld = oldLines.slice(prefix, oldLines.length - suffix)
+  const midNew = newLines.slice(prefix, newLines.length - suffix)
+  if (midOld.length === 0 && midNew.length === 0) return ""
+
+  const ops: Array<DiffOp> = [
+    ...oldLines.slice(0, prefix).map((line): DiffOp => ({ type: "equal", line })),
+    ...computeMyersOps(midOld, midNew),
+    ...oldLines.slice(oldLines.length - suffix).map((line): DiffOp => ({ type: "equal", line }))
+  ]
+
+  // Map each op to its 1-based line coordinates before the op
+  const coords: Array<{ oldLine: number; newLine: number }> = []
+  let o = 1
+  let n = 1
+  for (const op of ops) {
+    coords.push({ oldLine: o, newLine: n })
+    if (op.type === "equal") {
+      o++
+      n++
+    } else if (op.type === "delete") {
+      o++
+    } else {
+      n++
+    }
+  }
+
+  // Group changed op ranges with surrounding context lines
+  const ranges: Array<{ start: number; end: number }> = []
+  for (let i = 0; i < ops.length; i++) {
+    if (ops[i]!.type === "equal") continue
+    const start = Math.max(0, i - contextLines)
+    const end = Math.min(ops.length - 1, i + contextLines)
+    const last = ranges[ranges.length - 1]
+    if (last && start <= last.end + 1) {
+      last.end = Math.max(last.end, end)
+    } else {
+      ranges.push({ start, end })
+    }
+  }
+
+  const out: Array<string> = [`--- a/${label}`, `+++ b/${label}`]
+  for (const r of ranges) {
+    let oldCount = 0
+    let newCount = 0
+    const hunkLines: Array<string> = []
+    for (let i = r.start; i <= r.end; i++) {
+      const op = ops[i]!
+      if (op.type === "equal") {
+        oldCount++
+        newCount++
+        hunkLines.push(` ${op.line}`)
+      } else if (op.type === "delete") {
+        oldCount++
+        hunkLines.push(`-${op.line}`)
+      } else {
+        newCount++
+        hunkLines.push(`+${op.line}`)
+      }
+    }
+    const firstCoord = coords[r.start]!
+    const oldStart = oldCount === 0 ? Math.max(0, firstCoord.oldLine - 1) : firstCoord.oldLine
+    const newStart = newCount === 0 ? Math.max(0, firstCoord.newLine - 1) : firstCoord.newLine
+    out.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`)
+    out.push(...hunkLines)
+  }
+
+  return `${out.join("\n")}\n`
 }

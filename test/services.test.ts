@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
-import { makeStaticAuthLayer } from "../src/services/Auth.ts"
+import * as fs from "node:fs"
+import * as os from "node:os"
+import * as path from "node:path"
+import { AuthService, makeStaticAuthLayer } from "../src/services/Auth.ts"
 import { CacheStore, makeSqliteCacheLayer } from "../src/services/CacheStore.ts"
 import {
   buildChecksRollup,
@@ -14,7 +17,12 @@ import {
   isCheckQueued
 } from "../src/services/GitHubClient.ts"
 import { extractErrorSignature } from "../src/cli/commands/job.ts"
-import { makeMockRepoResolverLayer, RepoResolver } from "../src/services/RepoResolver.ts"
+import { executeSyncPlan } from "../src/cli/commands/sync.ts"
+import {
+  loadAllowedWriteRepos,
+  makeMockRepoResolverLayer,
+  RepoResolver
+} from "../src/services/RepoResolver.ts"
 import { WayfinderService, WayfinderServiceLive } from "../src/services/WayfinderService.ts"
 
 type MockHandler = (
@@ -28,7 +36,14 @@ type MockHandler = (
   readonly text?: string
 }
 
-const makeTestLayer = (handler: MockHandler, remotes?: { origin?: { owner: string; name: string }; upstream?: { owner: string; name: string } }) => {
+const makeTestLayer = (
+  handler: MockHandler,
+  remotes?: {
+    origin?: { owner: string; name: string }
+    upstream?: { owner: string; name: string }
+    allowedWriteRepos?: ReadonlyArray<string>
+  }
+) => {
   let callCount = 0
   const calls: Array<{ query: string; variables?: Record<string, any>; url: string }> = []
 
@@ -67,14 +82,18 @@ const makeTestLayer = (handler: MockHandler, remotes?: { origin?: { owner: strin
     )
   )
 
-  const repoLayer = makeMockRepoResolverLayer({
-    origin: remotes?.origin ?? { owner: "clockblocker", name: "reflect-cpp" },
-    upstream: remotes?.upstream,
-    all: {
-      ...(remotes?.origin ? { origin: remotes.origin } : { origin: { owner: "clockblocker", name: "reflect-cpp" } }),
-      ...(remotes?.upstream ? { upstream: remotes.upstream } : {})
-    }
-  })
+  const repoLayer = makeMockRepoResolverLayer(
+    {
+      origin: remotes?.origin ?? { owner: "clockblocker", name: "reflect-cpp" },
+      upstream: remotes?.upstream,
+      all: {
+        ...(remotes?.origin ? { origin: remotes.origin } : { origin: { owner: "clockblocker", name: "reflect-cpp" } }),
+        ...(remotes?.upstream ? { upstream: remotes.upstream } : {})
+      }
+    },
+    undefined,
+    remotes?.allowedWriteRepos
+  )
 
   const cacheLayer = makeSqliteCacheLayer(":memory:").pipe(Layer.orDie)
   const base = Layer.mergeAll(httpLayer, makeStaticAuthLayer("test-token"), cacheLayer, repoLayer)
@@ -1067,5 +1086,502 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
     )
     expect(claimExit._tag).toBe("Failure")
     expect(removedCalled).toBe(true)
+  })
+
+  test("loadAllowedWriteRepos walks up to git root and merges user config; assertWriteSafe respects allowlist except PROTECTED_SKILL_REPOS", async () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "bgh-allowlist-"))
+    try {
+      // Parent above git root should NOT be loaded once .git boundary is crossed
+      fs.writeFileSync(
+        path.join(tmpBase, ".bgh.json"),
+        JSON.stringify({ allowedWriteRepos: ["should-not/be-loaded"] })
+      )
+      const repoRoot = path.join(tmpBase, "repo")
+      const nestedDir = path.join(repoRoot, "a", "b")
+      const userCfgDir = path.join(tmpBase, "user-bgh-cfg")
+      fs.mkdirSync(path.join(repoRoot, ".git"), { recursive: true })
+      fs.mkdirSync(nestedDir, { recursive: true })
+      fs.mkdirSync(userCfgDir, { recursive: true })
+
+      fs.writeFileSync(
+        path.join(repoRoot, ".bgh.json"),
+        JSON.stringify({
+          allowedWriteRepos: ["OtherOrg/allowed-local", "mattpocock/skills"]
+        })
+      )
+      fs.writeFileSync(
+        path.join(userCfgDir, "config.json"),
+        JSON.stringify({
+          allowedWriteRepos: ["AnotherOrg/allowed-user"]
+        })
+      )
+
+      const loaded = loadAllowedWriteRepos({ cwd: nestedDir, userConfigDir: userCfgDir })
+      expect(loaded.has("otherorg/allowed-local")).toBe(true)
+      expect(loaded.has("anotherorg/allowed-user")).toBe(true)
+      expect(loaded.has("should-not/be-loaded")).toBe(false)
+
+      const { fullLayer } = makeTestLayer(() => ({ json: { data: {} } }), {
+        origin: { owner: "clockblocker", name: "reflect-cpp" },
+        upstream: { owner: "munich-data-engineering", name: "reflect-cpp" },
+        allowedWriteRepos: [...loaded]
+      })
+
+      // Allowed via allowlist without --allow-external
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const r = yield* RepoResolver
+          yield* r.assertWriteSafe({
+            target: { owner: "OtherOrg", name: "allowed-local" },
+            viewerLogin: "clockblocker",
+            allowExternal: false
+          })
+          yield* r.assertWriteSafe({
+            target: { owner: "AnotherOrg", name: "allowed-user" },
+            viewerLogin: "clockblocker",
+            allowExternal: false
+          })
+        }).pipe(Effect.provide(fullLayer))
+      )
+
+      // Unlisted upstream/external repo stays blocked
+      const blockedUpstream = await Effect.runPromiseExit(
+        Effect.gen(function* () {
+          const r = yield* RepoResolver
+          yield* r.assertWriteSafe({
+            target: { owner: "munich-data-engineering", name: "reflect-cpp" },
+            viewerLogin: "clockblocker",
+            allowExternal: false
+          })
+        }).pipe(Effect.provide(fullLayer))
+      )
+      expect(blockedUpstream._tag).toBe("Failure")
+
+      // PROTECTED_SKILL_REPOS remains blocked even if listed in allowedWriteRepos!
+      const blockedSkills = await Effect.runPromiseExit(
+        Effect.gen(function* () {
+          const r = yield* RepoResolver
+          yield* r.assertWriteSafe({
+            target: { owner: "mattpocock", name: "skills" },
+            viewerLogin: "clockblocker",
+            allowExternal: false
+          })
+        }).pipe(Effect.provide(fullLayer))
+      )
+      expect(blockedSkills._tag).toBe("Failure")
+    } finally {
+      fs.rmSync(tmpBase, { recursive: true, force: true })
+    }
+  })
+
+  test("listIssues paginates past 100 issues up to 500 and filters by --marker body substring", async () => {
+    const { fullLayer, calls } = makeTestLayer((body) => {
+      const after = body.variables?.after
+      if (!after) {
+        return {
+          json: {
+            data: {
+              repository: {
+                issues: {
+                  pageInfo: { hasNextPage: true, endCursor: "cursor-p2" },
+                  nodes: Array.from({ length: 100 }, (_, idx) =>
+                    rawIssueNode(idx + 1, {
+                      body: idx === 10 ? "<!-- tracked-bench-consumer: sqlgen -->\nBody 11" : `Body ${idx + 1}`
+                    })
+                  )
+                }
+              },
+              rateLimit: { remaining: 4990, cost: 1, resetAt: "2026-12-08T00:00:00Z" }
+            }
+          }
+        }
+      }
+      return {
+        json: {
+          data: {
+            repository: {
+              issues: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: Array.from({ length: 30 }, (_, idx) =>
+                  rawIssueNode(101 + idx, {
+                    body: idx === 25 ? "<!-- tracked-bench-consumer: sqlgen -->\nBody 126" : `Body ${101 + idx}`
+                  })
+                )
+              }
+            },
+            rateLimit: { remaining: 4989, cost: 1, resetAt: "2026-12-08T00:00:00Z" }
+          }
+        }
+      }
+    })
+
+    const repo = { owner: "clockblocker", name: "refl-cpp-workbench" }
+    const allIssues = await Effect.runPromise(
+      Effect.gen(function* () {
+        const gh = yield* GitHubClient
+        return yield* gh.listIssues(repo, { limit: 500 })
+      }).pipe(Effect.provide(fullLayer))
+    )
+    expect(allIssues).toHaveLength(130)
+    expect(calls).toHaveLength(2)
+
+    const marked = await Effect.runPromise(
+      Effect.gen(function* () {
+        const gh = yield* GitHubClient
+        return yield* gh.listIssues(repo, {
+          limit: 500,
+          marker: "<!-- tracked-bench-consumer: sqlgen -->"
+        })
+      }).pipe(Effect.provide(fullLayer))
+    )
+    expect(marked.map((i) => i.number)).toEqual([11, 126])
+  })
+
+  test("upsertCommentByMarker supports --if-changed, --strict-marker, and --comment-id", async () => {
+    const mutations: Array<string> = []
+    const { fullLayer } = makeTestLayer((body) => {
+      if (body.query.includes("issueOrPullRequest")) {
+        return {
+          json: {
+            data: {
+              r0: {
+                i0: rawIssueNode(209, {
+                  comments: {
+                    totalCount: 2,
+                    nodes: [
+                      {
+                        id: "IC_1",
+                        author: { login: "clockblocker" },
+                        body: "<!-- dup -->\nSame body\n",
+                        createdAt: "2026-12-01T00:00:00Z",
+                        updatedAt: "2026-12-01T00:00:00Z",
+                        url: "https://github.com/clockblocker/reflect-cpp/issues/209#issuecomment-1"
+                      },
+                      {
+                        id: "IC_2",
+                        author: { login: "clockblocker" },
+                        body: "<!-- dup -->\nOther body\n",
+                        createdAt: "2026-12-02T00:00:00Z",
+                        updatedAt: "2026-12-02T00:00:00Z",
+                        url: "https://github.com/clockblocker/reflect-cpp/issues/209#issuecomment-2"
+                      }
+                    ]
+                  }
+                })
+              }
+            }
+          }
+        }
+      }
+      if (body.query.includes("updateIssueComment")) {
+        mutations.push(`update:${body.variables?.input?.id}`)
+        return {
+          json: {
+            data: {
+              updateIssueComment: {
+                issueComment: {
+                  id: body.variables?.input?.id,
+                  url: `https://github.com/clockblocker/reflect-cpp/issues/209#${body.variables?.input?.id}`
+                }
+              }
+            }
+          }
+        }
+      }
+      return { json: { data: {} } }
+    })
+
+    const repo = { owner: "clockblocker", name: "reflect-cpp" }
+
+    // 1. strictMarker fails when >1 comment matches and no commentId is given
+    const dupExit = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const gh = yield* GitHubClient
+        return yield* gh.upsertCommentByMarker(repo, 209, "<!-- dup -->", "New text", {
+          strictMarker: true
+        })
+      }).pipe(Effect.provide(fullLayer))
+    )
+    expect(dupExit._tag).toBe("Failure")
+    expect(mutations).toHaveLength(0)
+
+    // 2. commentId pins IC_1 and ifChanged skips write when normalized body matches (CRLF vs LF)
+    const unchanged = await Effect.runPromise(
+      Effect.gen(function* () {
+        const gh = yield* GitHubClient
+        return yield* gh.upsertCommentByMarker(
+          repo,
+          209,
+          "<!-- dup -->",
+          "<!-- dup -->\r\nSame body",
+          { commentId: "IC_1", ifChanged: true, strictMarker: true }
+        )
+      }).pipe(Effect.provide(fullLayer))
+    )
+    expect(unchanged.action).toBe("unchanged")
+    expect(unchanged.unchanged).toBe(true)
+    expect(unchanged.id).toBe("IC_1")
+    expect(mutations).toHaveLength(0)
+
+    // 3. commentId updates IC_1 when body actually changed
+    const updated = await Effect.runPromise(
+      Effect.gen(function* () {
+        const gh = yield* GitHubClient
+        return yield* gh.upsertCommentByMarker(repo, 209, "<!-- dup -->", "Changed body", {
+          commentId: "IC_1",
+          ifChanged: true,
+          strictMarker: true
+        })
+      }).pipe(Effect.provide(fullLayer))
+    )
+    expect(updated.action).toBe("updated")
+    expect(updated.id).toBe("IC_1")
+    expect(mutations).toEqual(["update:IC_1"])
+  })
+
+  test("executeSyncPlan batches 30 items, paginates >100 comments, enforces fork safety on --dry-run, and skips unchanged", async () => {
+    const mutations: Array<string> = []
+    let readQueries = 0
+
+    const { fullLayer } = makeTestLayer(
+      (body) => {
+        if (/\bviewer\s*\{/.test(body.query)) {
+          return {
+            json: {
+              data: {
+                viewer: { id: "U_ME", login: "clockblocker" },
+                rateLimit: { remaining: 5000, limit: 5000, cost: 1, resetAt: "2026-12-08T00:00:00Z" }
+              }
+            }
+          }
+        }
+        if (body.query.includes("after: $after")) {
+          readQueries++
+          return {
+            json: {
+              data: {
+                repository: {
+                  issueOrPullRequest: {
+                    comments: {
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                      nodes: [
+                        {
+                          id: "IC_AGENTS",
+                          body: "<!-- for-agents -->\nOld agents body\n",
+                          url: "https://github.com/clockblocker/reflect-cpp/pull/209#issuecomment-2"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (body.query.includes("issueOrPullRequest(number:")) {
+          readQueries++
+          const r0: Record<string, unknown> = {}
+          const matches = [...body.query.matchAll(/(i\d+):\s*issueOrPullRequest\(number:\s*(\d+)\)/g)]
+          for (const m of matches) {
+            const alias = m[1]!
+            const num = Number(m[2]!)
+            if (num === 209) {
+              r0[alias] = {
+                __typename: "PullRequest",
+                id: "PR_209",
+                number: 209,
+                url: "https://github.com/clockblocker/reflect-cpp/pull/209",
+                body: "Mega PR body unchanged\r\n",
+                comments: {
+                  totalCount: 2,
+                  pageInfo: { hasNextPage: true, endCursor: "c-page-2" },
+                  nodes: [
+                    {
+                      id: "IC_DESC",
+                      body: "<!-- pr-descriptions -->\nSame desc\n",
+                      url: "https://github.com/clockblocker/reflect-cpp/pull/209#issuecomment-1"
+                    }
+                  ]
+                }
+              }
+            } else {
+              r0[alias] = {
+                __typename: "PullRequest",
+                id: `PR_${num}`,
+                number: num,
+                url: `https://github.com/clockblocker/reflect-cpp/pull/${num}`,
+                body: num === 301 ? "Old stacked body" : `Stacked PR #${num}`
+              }
+            }
+          }
+          return {
+            json: {
+              data: {
+                r0,
+                rateLimit: { remaining: 4980, cost: 1, resetAt: "2026-12-08T00:00:00Z" }
+              }
+            }
+          }
+        }
+        if (body.query.includes("updatePullRequest")) {
+          mutations.push(`updatePR:${body.variables?.input?.pullRequestId}`)
+          return { json: { data: { updatePullRequest: { pullRequest: { id: body.variables?.input?.pullRequestId } } } } }
+        }
+        if (body.query.includes("updateIssueComment")) {
+          mutations.push(`updateComment:${body.variables?.input?.id}`)
+          return {
+            json: {
+              data: {
+                updateIssueComment: {
+                  issueComment: {
+                    id: body.variables?.input?.id,
+                    url: `https://github.com/clockblocker/reflect-cpp/pull/209#${body.variables?.input?.id}`
+                  }
+                }
+              }
+            }
+          }
+        }
+        if (body.query.includes("addComment")) {
+          mutations.push(`addComment:${body.variables?.input?.subjectId}`)
+          return {
+            json: {
+              data: {
+                addComment: {
+                  commentEdge: {
+                    node: {
+                      id: "IC_NEW_MERGED",
+                      url: "https://github.com/clockblocker/reflect-cpp/pull/209#issuecomment-99"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        return { json: { data: {} } }
+      },
+      {
+        origin: { owner: "clockblocker", name: "reflect-cpp" },
+        upstream: { owner: "munich-data-engineering", name: "reflect-cpp" }
+      }
+    )
+
+    const stackedItems = Array.from({ length: 29 }, (_, idx) => ({
+      number: 300 + idx,
+      kind: "pr" as const,
+      body: `Stacked PR #${300 + idx}`
+    }))
+
+    const plan = {
+      repo: "clockblocker/reflect-cpp",
+      items: [
+        {
+          number: 209,
+          kind: "pr" as const,
+          body: "Mega PR body unchanged",
+          comments: [
+            {
+              label: "descriptions",
+              marker: "<!-- pr-descriptions -->",
+              body: "<!-- pr-descriptions -->\r\nSame desc"
+            },
+            {
+              label: "agents",
+              marker: "<!-- for-agents -->",
+              body: "<!-- for-agents -->\nUpdated agents body\n"
+            },
+            {
+              label: "merged",
+              marker: "<!-- merged-upstream -->",
+              body: "<!-- merged-upstream -->\nBrand new section\n"
+            }
+          ]
+        },
+        ...stackedItems
+      ]
+    }
+
+    // 1. --dry-run enforces fork safety against upstream
+    const unsafeExit = await Effect.runPromiseExit(
+      executeSyncPlan(
+        { repo: "munich-data-engineering/reflect-cpp", items: [{ number: 1, body: "x" }] },
+        { dryRun: true, check: false, allowExternal: false }
+      ).pipe(Effect.provide(fullLayer))
+    )
+    expect(unsafeExit._tag).toBe("Failure")
+
+    // 2. --check detects drift with unified diffs and 0 mutations, using 3 read queries (2 batch chunks + 1 comment page)
+    readQueries = 0
+    const checkRes = await Effect.runPromise(
+      executeSyncPlan(plan, { dryRun: false, check: true, allowExternal: false }).pipe(
+        Effect.provide(fullLayer)
+      )
+    )
+    expect(readQueries).toBe(3)
+    expect(mutations).toHaveLength(0)
+    expect(checkRes.check).toBe(true)
+    expect(checkRes.hasDrift).toBe(true)
+    const drifted = checkRes.results.filter((r) => r.action === "drifted")
+    expect(drifted.map((d) => `${d.number}:${d.target}`)).toEqual([
+      "209:comment:agents",
+      "209:comment:merged",
+      "301:body"
+    ])
+    expect(drifted[0]?.diff).toContain("-Old agents body")
+    expect(drifted[0]?.diff).toContain("+Updated agents body")
+
+    // 3. Live run mutates ONLY the 3 drifted targets (skips 30 unchanged targets!)
+    const liveRes = await Effect.runPromise(
+      executeSyncPlan(plan, { dryRun: false, check: false, allowExternal: false }).pipe(
+        Effect.provide(fullLayer)
+      )
+    )
+    expect(liveRes.hasDrift).toBe(false)
+    expect(mutations).toEqual(["updateComment:IC_AGENTS", "addComment:PR_209", "updatePR:PR_301"])
+    expect(liveRes.results.find((r) => r.target === "comment:merged")?.action).toBe("created")
+    expect(liveRes.results.find((r) => r.target === "comment:agents")?.action).toBe("updated")
+    expect(liveRes.results.find((r) => r.target === "comment:descriptions")?.action).toBe("unchanged")
+    expect(liveRes.results.find((r) => r.number === 209 && r.target === "body")?.action).toBe("unchanged")
+  })
+
+  test("getAuthStatus and rawGraphql reuse AuthService and return viewer + rateLimit", async () => {
+    const { fullLayer } = makeTestLayer((body) => {
+      if (/\bviewer\s*\{/.test(body.query)) {
+        return {
+          json: {
+            data: {
+              viewer: { id: "U_ME", login: "clockblocker" },
+              rateLimit: { remaining: 4888, limit: 5000, cost: 1, resetAt: "2026-12-08T01:00:00Z" }
+            }
+          }
+        }
+      }
+      return {
+        json: {
+          data: { echo: body.variables ?? {} }
+        }
+      }
+    })
+
+    const out = await Effect.runPromise(
+      Effect.gen(function* () {
+        const auth = yield* AuthService
+        const gh = yield* GitHubClient
+        const resolved = yield* auth.resolveAuth
+        const status = yield* gh.getAuthStatus
+        const raw = yield* gh.rawGraphql("query($n: Int!) { node(id: $n) { id } }", { n: 42 })
+        return { resolved, status, raw }
+      }).pipe(Effect.provide(fullLayer))
+    )
+
+    expect(out.resolved).toEqual({ token: "test-token", source: "static" })
+    expect(out.status.login).toBe("clockblocker")
+    expect(out.status.rateLimit).toEqual({
+      remaining: 4888,
+      limit: 5000,
+      resetAt: "2026-12-08T01:00:00Z"
+    })
+    expect(out.raw.data).toEqual({ echo: { n: 42 } })
   })
 })

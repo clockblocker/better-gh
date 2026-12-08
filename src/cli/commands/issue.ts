@@ -1,5 +1,9 @@
 import { Effect, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
+import {
+  normalizeMarkdownForCompare,
+  replaceBetweenMarkers
+} from "../../domain/markdown.ts"
 import { formatRepo, parseRefSpecs, parseSingleRef } from "../../domain/ref.ts"
 import { WAYFINDER_LABELS } from "../../domain/wayfinder.ts"
 import { GitHubNotFoundError, RefParseError } from "../../errors.ts"
@@ -35,7 +39,17 @@ const issueListCommand = Command.make(
     limit: Flag.Int("limit").pipe(
       Flag.withAlias("L"),
       Flag.withDefault(30),
-      Flag.withDescription("Max issues to fetch (up to 100).")
+      Flag.withDescription("Max issues to fetch (auto-paginates up to 500).")
+    ),
+    all: Flag.Boolean("all").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Fetch all matching issues (up to 500, auto-paginated).")
+    ),
+    marker: Flag.String("marker").pipe(
+      Flag.optional,
+      Flag.withDescription(
+        "Filter issues whose body contains this substring (e.g. '<!-- tracked-bench-consumer: sqlgen -->'; implies fetching bodies)."
+      )
     ),
     detail: detailFlag("index")
   },
@@ -47,12 +61,15 @@ const issueListCommand = Command.make(
 
       const repo = yield* resolver.resolveRepo(shared.repo)
       const labels = parseCommaList(config.label)
+      const marker = Option.getOrUndefined(config.marker)
+      const effectiveLimit = Math.min(500, Math.max(1, config.all ? 500 : config.limit))
       const issues = yield* gh.listIssues(repo, {
         state: config.state,
         labels: labels.length > 0 ? labels : undefined,
         assignee: Option.getOrUndefined(config.assignee),
-        limit: config.limit,
-        includeBodies: config.detail !== "index" || shared.format !== "compact",
+        limit: effectiveLimit,
+        marker,
+        includeBodies: config.detail !== "index" || shared.format !== "compact" || Boolean(marker),
         cacheTtlSeconds: shared.cacheTtlSeconds
       })
       const stats = yield* gh.getTelemetry
@@ -67,7 +84,9 @@ const issueListCommand = Command.make(
       yield* emitOutput(rendered, shared)
     })
 ).pipe(
-  Command.withDescription("List issues with native parent/blocker/sub-issue metadata in 1 GraphQL call.")
+  Command.withDescription(
+    "List issues with native parent/blocker/sub-issue metadata, auto-pagination (--all up to 500), and --marker body filtering."
+  )
 )
 
 const issueCreateCommand = Command.make(
@@ -247,6 +266,18 @@ const issueEditCommand = Command.make(
       Flag.optional,
       Flag.withDescription("Read new issue body from file or '-' for stdin.")
     ),
+    replaceBetween: Flag.String("replace-between").pipe(
+      Flag.atLeast(0),
+      Flag.withDescription(
+        "Targeted body block upsert (`--replace-between <start> <end>`): replaces content between markers inclusive, or appends if absent, skipping write if unchanged."
+      )
+    ),
+    ifChanged: Flag.Boolean("if-changed").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription(
+        "Skip body/title update mutation when normalized content matches existing issue."
+      )
+    ),
     addLabel: Flag.String("add-label").pipe(
       Flag.optional,
       Flag.withDescription("Comma-separated labels to add.")
@@ -291,10 +322,35 @@ const issueEditCommand = Command.make(
 
       const title = Option.getOrUndefined(config.title)
       const body = yield* readTextInput(config.body, config.bodyFile, "body")
+      const replaceBetween = config.replaceBetween
       const addLabelsList = parseCommaList(config.addLabel)
       const removeLabelsList = parseCommaList(config.removeLabel)
       const addAssigneesList = parseCommaList(config.addAssignee)
       const removeAssigneesList = parseCommaList(config.removeAssignee)
+
+      if (replaceBetween.length > 0 && replaceBetween.length !== 2) {
+        return yield* new RefParseError({
+          input: replaceBetween.join(" "),
+          message: "--replace-between requires exactly two markers: <start> and <end>.",
+          hint: "Pass `--replace-between '<!-- start -->' '<!-- end -->'` together with --body or --body-file."
+        })
+      }
+      if (replaceBetween.length === 2) {
+        if (!replaceBetween[0] || !replaceBetween[1]) {
+          return yield* new RefParseError({
+            input: "--replace-between",
+            message: "--replace-between markers must be non-empty strings.",
+            hint: "Pass non-empty <start> and <end> markers."
+          })
+        }
+        if (body === undefined) {
+          return yield* new RefParseError({
+            input: "--replace-between",
+            message: "--replace-between requires --body or --body-file.",
+            hint: "Pass --body '...' or --body-file path.md (or '-') for the block content."
+          })
+        }
+      }
 
       if (
         title === undefined &&
@@ -311,7 +367,10 @@ const issueEditCommand = Command.make(
         })
       }
 
-      if (config.dryRun) {
+      const needsExistingBody =
+        replaceBetween.length === 2 || (config.ifChanged && body !== undefined)
+
+      if (config.dryRun && !needsExistingBody && !config.ifChanged) {
         const summary = {
           dryRun: true,
           repo: formatRepo(repo),
@@ -333,7 +392,7 @@ const issueEditCommand = Command.make(
       }
 
       const [item] = yield* gh.batchGetItems([resolved!], {
-        includeBodies: false,
+        includeBodies: needsExistingBody,
         comments: "none",
         cacheTtlSeconds: 0
       })
@@ -344,8 +403,66 @@ const issueEditCommand = Command.make(
         })
       }
 
-      if (title !== undefined || body !== undefined) {
-        yield* gh.updateIssue(repo, item.id, { title, body })
+      let nextBody = body
+      let bodyChanged = body !== undefined
+      let replaceMode: "replaced" | "appended" | undefined
+      if (body !== undefined && replaceBetween.length === 2) {
+        const res = yield* replaceBetweenMarkers(
+          item.body,
+          replaceBetween[0]!,
+          replaceBetween[1]!,
+          body
+        )
+        nextBody = res.body
+        bodyChanged = res.changed
+        replaceMode = res.mode
+      } else if (body !== undefined && config.ifChanged) {
+        bodyChanged =
+          normalizeMarkdownForCompare(item.body) !== normalizeMarkdownForCompare(body)
+      }
+
+      const titleChanged =
+        title !== undefined && (!config.ifChanged || title !== item.title)
+
+      if (config.dryRun) {
+        const summary = {
+          dryRun: true,
+          repo: formatRepo(repo),
+          issue: resolved!.number,
+          action:
+            titleChanged ||
+            bodyChanged ||
+            addLabelsList.length > 0 ||
+            removeLabelsList.length > 0 ||
+            addAssigneesList.length > 0 ||
+            removeAssigneesList.length > 0
+              ? "would_update"
+              : "unchanged",
+          titleChanged,
+          bodyChanged,
+          ...(replaceMode ? { replaceMode } : {}),
+          bodyChars: nextBody !== undefined ? nextBody.length : null,
+          addLabels: addLabelsList,
+          removeLabels: removeLabelsList,
+          addAssignees: addAssigneesList,
+          removeAssignees: removeAssigneesList
+        }
+        yield* emitOutput(
+          shared.format === "compact"
+            ? `[DRY-RUN] Edit ${formatRepo(repo)}#${resolved!.number}: action=${summary.action}, title=${titleChanged ? "update" : "unchanged"}, body=${bodyChanged ? `${nextBody?.length ?? 0}c${replaceMode ? ` (${replaceMode})` : ""}` : "unchanged"}`
+            : JSON.stringify(summary, null, 2),
+          shared
+        )
+        return
+      }
+
+      let didMutate = false
+      if (titleChanged || bodyChanged) {
+        yield* gh.updateIssue(repo, item.id, {
+          ...(titleChanged ? { title } : {}),
+          ...(bodyChanged ? { body: nextBody } : {})
+        })
+        didMutate = true
       }
 
       if (addLabelsList.length > 0 || removeLabelsList.length > 0) {
@@ -369,8 +486,14 @@ const issueEditCommand = Command.make(
           .map((l) => labelMap[l.toLowerCase()])
           .filter((id): id is string => Boolean(id))
 
-        if (addIds.length > 0) yield* gh.addLabels(repo, item.id, addIds)
-        if (removeIds.length > 0) yield* gh.removeLabels(repo, item.id, removeIds)
+        if (addIds.length > 0) {
+          yield* gh.addLabels(repo, item.id, addIds)
+          didMutate = true
+        }
+        if (removeIds.length > 0) {
+          yield* gh.removeLabels(repo, item.id, removeIds)
+          didMutate = true
+        }
       }
 
       if (addAssigneesList.length > 0 || removeAssigneesList.length > 0) {
@@ -381,14 +504,31 @@ const issueEditCommand = Command.make(
         const removeIds = removeAssigneesList
           .map((u) => userIds[u.replace(/^@/, "").toLowerCase()])
           .filter((id): id is string => Boolean(id))
-        if (addIds.length > 0) yield* gh.addAssignees(repo, item.id, addIds)
-        if (removeIds.length > 0) yield* gh.removeAssignees(repo, item.id, removeIds)
+        if (addIds.length > 0) {
+          yield* gh.addAssignees(repo, item.id, addIds)
+          didMutate = true
+        }
+        if (removeIds.length > 0) {
+          yield* gh.removeAssignees(repo, item.id, removeIds)
+          didMutate = true
+        }
       }
 
       yield* emitOutput(
         shared.format === "compact"
-          ? `Updated issue #${item.number}: ${item.url}`
-          : JSON.stringify({ updated: true, number: item.number, url: item.url }, null, 2),
+          ? `${didMutate ? "Updated" : "Unchanged"} issue #${item.number}: ${item.url}`
+          : JSON.stringify(
+              {
+                updated: didMutate,
+                unchanged: !didMutate,
+                action: didMutate ? "updated" : "unchanged",
+                ...(replaceMode ? { replaceMode } : {}),
+                number: item.number,
+                url: item.url
+              },
+              null,
+              2
+            ),
         shared
       )
     })
@@ -419,7 +559,19 @@ const issueCommentCommand = Command.make(
     ),
     upsert: Flag.Boolean("upsert").pipe(
       Flag.withDefault(false),
-      Flag.withDescription("Update the latest existing comment containing --marker in place instead of creating a new comment.")
+      Flag.withDescription("Update the existing comment containing --marker (or matching --comment-id) in place instead of creating a new comment.")
+    ),
+    ifChanged: Flag.Boolean("if-changed").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("With --upsert, skip mutation when normalized comment body is unchanged.")
+    ),
+    strictMarker: Flag.Boolean("strict-marker").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("With --upsert --marker, error if >1 comment matches --marker (unless --comment-id is given).")
+    ),
+    commentId: Flag.String("comment-id").pipe(
+      Flag.optional,
+      Flag.withDescription("Pin a specific comment GraphQL node ID (e.g. IC_...) for --upsert.")
     ),
     dryRun: Flag.Boolean("dry-run").pipe(
       Flag.withDefault(false),
@@ -436,6 +588,7 @@ const issueCommentCommand = Command.make(
       const [resolved] = yield* resolver.resolveRefs([parsed], shared.repo)
       const body = yield* readTextInput(config.body, config.bodyFile, "body")
       const marker = Option.getOrUndefined(config.marker)
+      const commentId = Option.getOrUndefined(config.commentId)
 
       if (!body || body.trim().length === 0) {
         return yield* new RefParseError({
@@ -444,10 +597,10 @@ const issueCommentCommand = Command.make(
           hint: "Pass --body '...' or --body-file path.md (or '-')."
         })
       }
-      if (config.upsert && !marker) {
+      if (config.upsert && !marker && !commentId) {
         return yield* new RefParseError({
           input: "upsert",
-          message: "--upsert requires --marker '<tag>'.",
+          message: "--upsert requires --marker '<tag>' or --comment-id '<IC_...>'.",
           hint: "Pass e.g. --marker '<!-- for-agents -->' --upsert."
         })
       }
@@ -461,7 +614,9 @@ const issueCommentCommand = Command.make(
       })
 
       if (config.dryRun) {
-        const modeStr = config.upsert ? `Upsert (marker: ${marker})` : "Post"
+        const modeStr = config.upsert
+          ? `Upsert (${commentId ? `commentId: ${commentId}` : `marker: ${marker}`}${config.ifChanged ? ", if-changed" : ""}${config.strictMarker ? ", strict-marker" : ""})`
+          : "Post"
         yield* emitOutput(
           shared.format === "compact"
             ? `[DRY-RUN] ${modeStr} comment (${body.length} chars) on ${formatRepo(resolved!.repo)}#${resolved!.number}`
@@ -472,6 +627,9 @@ const issueCommentCommand = Command.make(
                   number: resolved!.number,
                   upsert: config.upsert,
                   marker: marker ?? null,
+                  commentId: commentId ?? null,
+                  ifChanged: config.ifChanged,
+                  strictMarker: config.strictMarker,
                   bodyLength: body.length
                 },
                 null,
@@ -482,11 +640,21 @@ const issueCommentCommand = Command.make(
         return
       }
 
-      if (config.upsert && marker) {
-        const res = yield* gh.upsertCommentByMarker(resolved!.repo, resolved!.number, marker, body)
+      if (config.upsert && (marker || commentId)) {
+        const res = yield* gh.upsertCommentByMarker(resolved!.repo, resolved!.number, marker, body, {
+          ifChanged: config.ifChanged,
+          strictMarker: config.strictMarker,
+          commentId
+        })
+        const verb =
+          res.action === "unchanged"
+            ? "Unchanged existing"
+            : res.action === "updated"
+              ? "Updated existing"
+              : "Created"
         yield* emitOutput(
           shared.format === "compact"
-            ? `${res.updated ? "Updated existing" : "Created"} comment on #${resolved!.number}: ${res.url} (id: ${res.id})`
+            ? `${verb} comment on #${resolved!.number}: ${res.url} (id: ${res.id})`
             : JSON.stringify(res, null, 2),
           shared
         )

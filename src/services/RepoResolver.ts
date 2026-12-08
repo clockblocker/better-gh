@@ -1,4 +1,7 @@
 import { Context, Effect, Layer } from "effect"
+import * as fs from "node:fs"
+import * as os from "node:os"
+import * as path from "node:path"
 import {
   formatRepo,
   parseRepoSlug,
@@ -34,6 +37,61 @@ export class RepoResolver extends Context.Service<RepoResolver, RepoResolverShap
 ) {}
 
 const PROTECTED_SKILL_REPOS = new Set(["mattpocock/skills"])
+
+const readAllowedReposFromFile = (filePath: string): ReadonlyArray<string> => {
+  try {
+    if (!fs.existsSync(filePath)) return []
+    const raw = fs.readFileSync(filePath, "utf8")
+    const parsed = JSON.parse(raw) as { allowedWriteRepos?: unknown }
+    if (!Array.isArray(parsed?.allowedWriteRepos)) return []
+    const out: Array<string> = []
+    for (const entry of parsed.allowedWriteRepos) {
+      if (typeof entry !== "string") continue
+      const slug = parseRepoSlug(entry.trim())
+      if (slug) {
+        out.push(formatRepo(slug).toLowerCase())
+      }
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+export const loadAllowedWriteRepos = (options?: {
+  readonly cwd?: string
+  readonly userConfigDir?: string
+}): ReadonlySet<string> => {
+  const allowed = new Set<string>()
+
+  // 1. User-level ~/.config/bgh/config.json (overrideable via BGH_CONFIG_DIR)
+  const userConfigDir =
+    options?.userConfigDir ??
+    process.env.BGH_CONFIG_DIR ??
+    path.join(os.homedir(), ".config", "bgh")
+  for (const r of readAllowedReposFromFile(path.join(userConfigDir, "config.json"))) {
+    allowed.add(r)
+  }
+
+  // 2. Repo-local .bgh.json walking up from cwd to git root (inclusive)
+  let dir = path.resolve(options?.cwd ?? process.cwd())
+  while (true) {
+    for (const r of readAllowedReposFromFile(path.join(dir, ".bgh.json"))) {
+      allowed.add(r)
+    }
+    if (fs.existsSync(path.join(dir, ".git"))) {
+      break
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+
+  return allowed
+}
+
+const readAllowedWriteReposFromDisk = (): Effect.Effect<ReadonlySet<string>> =>
+  Effect.sync(() => loadAllowedWriteRepos())
 
 const readGitRemotesFromCwd = (): Effect.Effect<GitRemotesInfo> =>
   Effect.tryPromise({
@@ -91,7 +149,8 @@ const readCurrentBranchFromCwd = (): Effect.Effect<string | undefined> =>
 
 export const makeRepoResolver = (
   getRemotes: Effect.Effect<GitRemotesInfo>,
-  getCurrentBranch: Effect.Effect<string | undefined> = Effect.succeed(undefined)
+  getCurrentBranch: Effect.Effect<string | undefined> = Effect.succeed(undefined),
+  getAllowedWriteRepos: Effect.Effect<ReadonlySet<string>> = Effect.succeed(new Set())
 ): RepoResolverShape => {
   const resolveRepo = (override?: string): Effect.Effect<RepoId, RepoResolutionError> =>
     Effect.gen(function* () {
@@ -155,6 +214,11 @@ export const makeRepoResolver = (
         })
       }
 
+      const allowedWriteRepos = yield* getAllowedWriteRepos
+      if (allowedWriteRepos.has(lowerSlug)) {
+        return
+      }
+
       const remotes = yield* getRemotes
       const originSlug = remotes.origin ? formatRepo(remotes.origin) : undefined
       const upstreamSlug = remotes.upstream ? formatRepo(remotes.upstream) : undefined
@@ -186,7 +250,7 @@ export const makeRepoResolver = (
           viewerLogin: options.viewerLogin,
           originRepo: originSlug,
           message: `Safety check: target repo "${targetSlug}" is not owned by @${options.viewerLogin} and is not your git 'origin'.`,
-          hint: "Pass --allow-external to confirm writing to an external repository."
+          hint: `Pass --allow-external or add "${targetSlug}" to allowedWriteRepos in .bgh.json / ~/.config/bgh/config.json.`
         })
       }
     })
@@ -202,14 +266,23 @@ export const makeRepoResolver = (
 
 export const RepoResolverLive: Layer.Layer<RepoResolver> = Layer.succeed(
   RepoResolver,
-  makeRepoResolver(readGitRemotesFromCwd(), readCurrentBranchFromCwd())
+  makeRepoResolver(
+    readGitRemotesFromCwd(),
+    readCurrentBranchFromCwd(),
+    readAllowedWriteReposFromDisk()
+  )
 )
 
 export const makeMockRepoResolverLayer = (
   remotes: GitRemotesInfo,
-  currentBranch?: string
+  currentBranch?: string,
+  allowedWriteRepos?: ReadonlyArray<string>
 ): Layer.Layer<RepoResolver> =>
   Layer.succeed(
     RepoResolver,
-    makeRepoResolver(Effect.succeed(remotes), Effect.succeed(currentBranch))
+    makeRepoResolver(
+      Effect.succeed(remotes),
+      Effect.succeed(currentBranch),
+      Effect.succeed(new Set((allowedWriteRepos ?? []).map((r) => r.trim().toLowerCase())))
+    )
   )

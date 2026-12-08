@@ -16,13 +16,15 @@ import type {
   TelemetrySnapshot
 } from "../domain/issue.ts"
 import { formatRepo, type RepoId, type ResolvedItemRef } from "../domain/ref.ts"
+import { normalizeMarkdownForCompare } from "../domain/markdown.ts"
 import {
   CacheError,
   GitHubAuthError,
   GitHubGraphQLError,
   GitHubHttpError,
   GitHubNotFoundError,
-  GitHubRateLimitError
+  GitHubRateLimitError,
+  SyncConflictError
 } from "../errors.ts"
 import { AuthService } from "./Auth.ts"
 import { CacheStore } from "./CacheStore.ts"
@@ -32,6 +34,18 @@ export type CommentsMode = "none" | "latest" | "all"
 export interface ViewerInfo {
   readonly id: string
   readonly login: string
+}
+
+export interface AuthStatusRateLimit {
+  readonly remaining: number
+  readonly limit: number
+  readonly resetAt: string
+}
+
+export interface ViewerAuthStatus {
+  readonly id: string
+  readonly login: string
+  readonly rateLimit: AuthStatusRateLimit | null
 }
 
 export interface RepoMetaInfo {
@@ -60,6 +74,7 @@ export interface ListIssuesOptions {
   readonly assignee?: string
   readonly limit?: number
   readonly includeBodies?: boolean
+  readonly marker?: string
   readonly cacheTtlSeconds?: number
 }
 
@@ -112,6 +127,50 @@ export interface CreatedPRResult {
   readonly url: string
   readonly isDraft: boolean
 }
+
+export interface UpsertCommentOptions {
+  readonly ifChanged?: boolean
+  readonly strictMarker?: boolean
+  readonly commentId?: string
+}
+
+export interface UpsertCommentResult {
+  readonly id: string
+  readonly url: string
+  readonly updated: boolean
+  readonly unchanged: boolean
+  readonly action: "created" | "updated" | "unchanged"
+}
+
+export interface SyncTargetSpec {
+  readonly repo: RepoId
+  readonly number: number
+  readonly needBody: boolean
+  readonly needComments: boolean
+}
+
+export interface SyncCommentNode {
+  readonly id: string
+  readonly body: string
+  readonly url: string
+}
+
+export type SyncTargetState =
+  | {
+      readonly kind: "issue" | "pull_request"
+      readonly repo: RepoId
+      readonly number: number
+      readonly id: string
+      readonly url: string
+      readonly body: string
+      readonly comments: ReadonlyArray<SyncCommentNode>
+    }
+  | {
+      readonly kind: "not_found"
+      readonly repo: RepoId
+      readonly number: number
+      readonly reason: string
+    }
 
 export interface PRChecksResult {
   readonly number: number
@@ -166,6 +225,14 @@ export type GitHubClientError =
 export interface GitHubClientShape {
   readonly getTelemetry: Effect.Effect<TelemetrySnapshot>
   readonly getViewer: Effect.Effect<ViewerInfo, GitHubClientError>
+  readonly getAuthStatus: Effect.Effect<ViewerAuthStatus, GitHubClientError>
+  readonly rawGraphql: (
+    query: string,
+    variables?: Record<string, unknown>
+  ) => Effect.Effect<
+    { readonly data: Record<string, unknown>; readonly errors: ReadonlyArray<unknown> },
+    GitHubClientError
+  >
   readonly getRepoMeta: (
     repo: RepoId,
     cacheTtlSeconds?: number
@@ -174,6 +241,9 @@ export interface GitHubClientShape {
     refs: ReadonlyArray<ResolvedItemRef>,
     options?: BatchGetOptions
   ) => Effect.Effect<ReadonlyArray<BatchItem>, GitHubClientError>
+  readonly batchGetSyncTargets: (
+    specs: ReadonlyArray<SyncTargetSpec>
+  ) => Effect.Effect<ReadonlyArray<SyncTargetState>, GitHubClientError>
   readonly loadMapTree: (
     repo: RepoId,
     mapNumber: number,
@@ -238,9 +308,10 @@ export interface GitHubClientShape {
   readonly upsertCommentByMarker: (
     repo: RepoId,
     number: number,
-    marker: string,
-    body: string
-  ) => Effect.Effect<{ readonly id: string; readonly url: string; readonly updated: boolean }, GitHubClientError>
+    marker: string | undefined,
+    body: string,
+    options?: UpsertCommentOptions
+  ) => Effect.Effect<UpsertCommentResult, GitHubClientError | SyncConflictError>
   readonly closeIssueSafely: (
     repo: RepoId,
     issue: { readonly id: string; readonly state: "OPEN" | "CLOSED" },
@@ -1271,6 +1342,42 @@ export const GitHubClientLive: Layer.Layer<
       return info
     })
 
+    const getAuthStatus: Effect.Effect<ViewerAuthStatus, GitHubClientError> = Effect.gen(
+      function* () {
+        const { data } = yield* graphql<{
+          viewer: { id: string; login: string }
+          rateLimit?: { remaining?: number; limit?: number; cost?: number; resetAt?: string }
+        }>(`
+          query {
+            viewer { id login }
+            rateLimit { remaining limit cost resetAt }
+          }
+        `)
+        const info: ViewerInfo = { id: data.viewer.id, login: data.viewer.login }
+        yield* Ref.set(viewerCacheRef, info)
+        const rl = data.rateLimit
+        return {
+          id: info.id,
+          login: info.login,
+          rateLimit: rl
+            ? {
+                remaining: typeof rl.remaining === "number" ? rl.remaining : 0,
+                limit: typeof rl.limit === "number" ? rl.limit : 5000,
+                resetAt: String(rl.resetAt ?? "")
+              }
+            : null
+        }
+      }
+    )
+
+    const rawGraphql = (
+      query: string,
+      variables?: Record<string, unknown>
+    ): Effect.Effect<
+      { readonly data: Record<string, unknown>; readonly errors: ReadonlyArray<unknown> },
+      GitHubClientError
+    > => graphql<Record<string, unknown>>(query, variables)
+
     const getRepoMeta = (
       repo: RepoId,
       cacheTtlSeconds = 300
@@ -1413,6 +1520,161 @@ export const GitHubClientLive: Layer.Layer<
         }
 
         return refs.map((_, idx) => resultsByIndex.get(idx)!)
+      })
+
+    const fetchSyncCommentsTail = (
+      repo: RepoId,
+      number: number,
+      initialCursor: string
+    ): Effect.Effect<ReadonlyArray<SyncCommentNode>, GitHubClientError> =>
+      Effect.gen(function* () {
+        const extra: Array<SyncCommentNode> = []
+        let cursor: string | null = initialCursor
+        let pages = 0
+        while (cursor && pages < 20) {
+          pages++
+          const afterArg: string = cursor
+          const res: { readonly data: { repository: any } } = yield* graphql<{ repository: any }>(
+            `
+            query($owner: String!, $name: String!, $num: Int!, $after: String!) {
+              repository(owner: $owner, name: $name) {
+                issueOrPullRequest(number: $num) {
+                  ... on Issue {
+                    comments(first: 100, after: $after) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes { id body url }
+                    }
+                  }
+                  ... on PullRequest {
+                    comments(first: 100, after: $after) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes { id body url }
+                    }
+                  }
+                }
+              }
+              rateLimit { remaining cost resetAt }
+            }
+          `,
+            { owner: repo.owner, name: repo.name, num: number, after: afterArg }
+          )
+          const conn = res.data.repository?.issueOrPullRequest?.comments
+          for (const c of conn?.nodes ?? []) {
+            if (!c) continue
+            extra.push({
+              id: String(c.id ?? ""),
+              body: String(c.body ?? ""),
+              url: String(c.url ?? "")
+            })
+          }
+          cursor = conn?.pageInfo?.hasNextPage && conn?.pageInfo?.endCursor
+            ? String(conn.pageInfo.endCursor)
+            : null
+        }
+        return extra
+      })
+
+    const batchGetSyncTargets = (
+      specs: ReadonlyArray<SyncTargetSpec>
+    ): Effect.Effect<ReadonlyArray<SyncTargetState>, GitHubClientError> =>
+      Effect.gen(function* () {
+        if (specs.length === 0) return []
+        const resultsByIndex = new Map<number, SyncTargetState>()
+        const CHUNK_SIZE = 25
+
+        for (let start = 0; start < specs.length; start += CHUNK_SIZE) {
+          const chunk = specs.slice(start, start + CHUNK_SIZE).map((spec, offset) => ({
+            index: start + offset,
+            spec
+          }))
+
+          const byRepo = new Map<
+            string,
+            { readonly repo: RepoId; readonly entries: Array<{ readonly index: number; readonly spec: SyncTargetSpec }> }
+          >()
+          for (const entry of chunk) {
+            const slug = formatRepo(entry.spec.repo)
+            const bucket = byRepo.get(slug) ?? { repo: entry.spec.repo, entries: [] }
+            bucket.entries.push(entry)
+            byRepo.set(slug, bucket)
+          }
+
+          const repoBuckets = [...byRepo.values()]
+          const repoFragments = repoBuckets.map((bucket, rIdx) => {
+            const itemFragments = bucket.entries
+              .map((e, iIdx) => {
+                const bodyField = e.spec.needBody ? "body" : ""
+                const commentsField = e.spec.needComments
+                  ? `comments(first: 100) { totalCount pageInfo { hasNextPage endCursor } nodes { id body url } }`
+                  : ""
+                const inner = `id number url ${bodyField} ${commentsField}`
+                return `
+                  i${iIdx}: issueOrPullRequest(number: ${e.spec.number}) {
+                    __typename
+                    ... on Issue { ${inner} }
+                    ... on PullRequest { ${inner} }
+                  }`
+              })
+              .join("\n")
+            return `r${rIdx}: repository(owner: ${gqStr(bucket.repo.owner)}, name: ${gqStr(bucket.repo.name)}) {\n${itemFragments}\n}`
+          })
+
+          const query = `query {\n${repoFragments.join("\n")}\nrateLimit { remaining cost resetAt }\n}`
+          const { data } = yield* graphql<Record<string, any>>(query, undefined, {
+            allowPartialNotFound: true
+          })
+
+          for (let rIdx = 0; rIdx < repoBuckets.length; rIdx++) {
+            const bucket = repoBuckets[rIdx]!
+            const repoData = data[`r${rIdx}`]
+            const repoSlug = formatRepo(bucket.repo)
+            for (let iIdx = 0; iIdx < bucket.entries.length; iIdx++) {
+              const entry = bucket.entries[iIdx]!
+              const rawItem = repoData?.[`i${iIdx}`]
+              if (!rawItem) {
+                resultsByIndex.set(entry.index, {
+                  kind: "not_found",
+                  repo: bucket.repo,
+                  number: entry.spec.number,
+                  reason: `Issue or PR #${entry.spec.number} not found in ${repoSlug}.`
+                })
+                continue
+              }
+
+              const comments: Array<SyncCommentNode> = []
+              if (entry.spec.needComments && rawItem.comments) {
+                for (const c of rawItem.comments.nodes ?? []) {
+                  if (!c) continue
+                  comments.push({
+                    id: String(c.id ?? ""),
+                    body: String(c.body ?? ""),
+                    url: String(c.url ?? "")
+                  })
+                }
+                if (rawItem.comments.pageInfo?.hasNextPage && rawItem.comments.pageInfo?.endCursor) {
+                  const tail = yield* fetchSyncCommentsTail(
+                    bucket.repo,
+                    entry.spec.number,
+                    String(rawItem.comments.pageInfo.endCursor)
+                  )
+                  comments.push(...tail)
+                }
+              }
+
+              resultsByIndex.set(entry.index, {
+                kind: rawItem.__typename === "PullRequest" ? "pull_request" : "issue",
+                repo: bucket.repo,
+                number: Number(rawItem.number ?? entry.spec.number),
+                id: String(rawItem.id ?? ""),
+                url: String(rawItem.url ?? ""),
+                body: String(rawItem.body ?? ""),
+                comments
+              })
+            }
+          }
+        }
+
+        return specs.map((_, idx) => resultsByIndex.get(idx)!)
       })
 
     const fetchSubIssuesPage = (
@@ -1620,8 +1882,9 @@ export const GitHubClientLive: Layer.Layer<
       options?: ListIssuesOptions
     ): Effect.Effect<ReadonlyArray<NormalizedIssue>, GitHubClientError> => {
       const slug = formatRepo(repo)
-      const limit = Math.min(100, Math.max(1, options?.limit ?? 30))
-      const includeBodies = options?.includeBodies ?? false
+      const limit = Math.min(500, Math.max(1, options?.limit ?? 30))
+      const marker = options?.marker && options.marker.length > 0 ? options.marker : undefined
+      const includeBodies = Boolean(options?.includeBodies) || Boolean(marker)
       const states =
         options?.state === "closed"
           ? ["CLOSED"]
@@ -1629,7 +1892,7 @@ export const GitHubClientLive: Layer.Layer<
             ? ["OPEN", "CLOSED"]
             : ["OPEN"]
       const labels = options?.labels && options.labels.length > 0 ? options.labels : undefined
-      const cacheKey = `listIssues:${slug.toLowerCase()}:${states.join(",")}:${(labels ?? []).join(",")}:${options?.assignee ?? ""}:${limit}:b${includeBodies ? 1 : 0}`
+      const cacheKey = `listIssues:v2:${slug.toLowerCase()}:${states.join(",")}:${(labels ?? []).join(",")}:${options?.assignee ?? ""}:${limit}:b${includeBodies ? 1 : 0}:m${marker ?? ""}`
 
       return withReadCache(
         cacheKey,
@@ -1639,37 +1902,64 @@ export const GitHubClientLive: Layer.Layer<
           const filterBy: Record<string, unknown> = {}
           if (options?.assignee) filterBy.assignee = options.assignee
 
-          const { data } = yield* graphql<{ repository: any }>(
-            `
-            query($owner: String!, $name: String!, $first: Int!, $states: [IssueState!], $labels: [String!], $filterBy: IssueFilters) {
-              repository(owner: $owner, name: $name) {
-                issues(first: $first, states: $states, labels: $labels, filterBy: $filterBy, orderBy: { field: UPDATED_AT, direction: DESC }) {
-                  nodes {
-                    ${issueCoreSelection(includeBodies, "none")}
+          const maxScan = 500
+          let cursor: string | null = null
+          let hasNext = true
+          let scanned = 0
+          let pages = 0
+          const collected: Array<NormalizedIssue> = []
+
+          while (hasNext && collected.length < limit && scanned < maxScan && pages < 10) {
+            pages++
+            const pageSize = marker
+              ? Math.min(100, maxScan - scanned)
+              : Math.min(100, limit - collected.length)
+            const afterArg: string | null = cursor
+            const res: { readonly data: { repository: any } } = yield* graphql<{ repository: any }>(
+              `
+              query($owner: String!, $name: String!, $first: Int!, $after: String, $states: [IssueState!], $labels: [String!], $filterBy: IssueFilters) {
+                repository(owner: $owner, name: $name) {
+                  issues(first: $first, after: $after, states: $states, labels: $labels, filterBy: $filterBy, orderBy: { field: UPDATED_AT, direction: DESC }) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes {
+                      ${issueCoreSelection(includeBodies, "none")}
+                    }
                   }
                 }
+                rateLimit { remaining cost resetAt }
               }
-              rateLimit { remaining cost resetAt }
+            `,
+              {
+                owner: repo.owner,
+                name: repo.name,
+                first: pageSize,
+                after: afterArg,
+                states,
+                labels: labels ?? null,
+                filterBy: Object.keys(filterBy).length > 0 ? filterBy : null
+              }
+            )
+            if (!res.data.repository) {
+              return yield* new GitHubNotFoundError({
+                resource: slug,
+                hint: "Verify repository owner/name."
+              })
             }
-          `,
-            {
-              owner: repo.owner,
-              name: repo.name,
-              first: limit,
-              states,
-              labels: labels ?? null,
-              filterBy: Object.keys(filterBy).length > 0 ? filterBy : null
+            const conn = res.data.repository.issues
+            const nodes: ReadonlyArray<any> = (conn?.nodes ?? []).filter(Boolean)
+            for (const n of nodes) {
+              scanned++
+              const issue = normalizeIssue(n, repo)
+              if (!marker || issue.body.includes(marker)) {
+                collected.push(issue)
+              }
             }
-          )
-          if (!data.repository) {
-            return yield* new GitHubNotFoundError({
-              resource: slug,
-              hint: "Verify repository owner/name."
-            })
+            hasNext = Boolean(conn?.pageInfo?.hasNextPage)
+            cursor = conn?.pageInfo?.endCursor ? String(conn.pageInfo.endCursor) : null
+            if (nodes.length === 0) break
           }
-          return (data.repository.issues?.nodes ?? [])
-            .filter(Boolean)
-            .map((n: any) => normalizeIssue(n, repo))
+
+          return collected.slice(0, limit)
         })
       )
     }
@@ -2301,9 +2591,10 @@ export const GitHubClientLive: Layer.Layer<
     const upsertCommentByMarker = (
       repo: RepoId,
       number: number,
-      marker: string,
-      body: string
-    ): Effect.Effect<{ readonly id: string; readonly url: string; readonly updated: boolean }, GitHubClientError> =>
+      marker: string | undefined,
+      body: string,
+      options?: UpsertCommentOptions
+    ): Effect.Effect<UpsertCommentResult, GitHubClientError | SyncConflictError> =>
       Effect.gen(function* () {
         const [item] = yield* batchGetItems([{ repo, number, hintKind: "unknown" }], {
           includeBodies: false,
@@ -2316,15 +2607,76 @@ export const GitHubClientLive: Layer.Layer<
             hint: "Verify the issue/PR number exists."
           })
         }
-        const finalBody = body.includes(marker) ? body : `${marker}\n${body}`
-        // Match the latest existing comment containing the marker
-        const existing = [...item.comments].reverse().find((c) => c.body.includes(marker))
-        if (existing) {
-          const updated = yield* updateIssueComment(repo, existing.id, finalBody)
-          return { ...updated, updated: true }
+
+        // If the item has more than 100 comments, fetch all paginated comments so we never miss a marker!
+        let allComments: ReadonlyArray<{ readonly id: string; readonly body: string; readonly url: string }> =
+          item.comments
+        if (item.commentCount > item.comments.length) {
+          const full = yield* getComments(repo, number, 0)
+          allComments = full.comments
         }
+
+        const finalBody = marker && !body.includes(marker) ? `${marker}\n${body}` : body
+
+        if (options?.commentId) {
+          const pinned = allComments.find((c) => c.id === options.commentId)
+          if (!pinned) {
+            return yield* new GitHubNotFoundError({
+              resource: `${formatRepo(repo)}#${number} comment ${options.commentId}`,
+              hint: "Verify --comment-id belongs to this issue/PR, or omit --comment-id to match by --marker."
+            })
+          }
+          if (
+            options.ifChanged &&
+            normalizeMarkdownForCompare(pinned.body) === normalizeMarkdownForCompare(finalBody)
+          ) {
+            return {
+              id: pinned.id,
+              url: pinned.url,
+              updated: false,
+              unchanged: true,
+              action: "unchanged" as const
+            }
+          }
+          const updated = yield* updateIssueComment(repo, pinned.id, finalBody)
+          return { ...updated, updated: true, unchanged: false, action: "updated" as const }
+        }
+
+        const matches = marker ? allComments.filter((c) => c.body.includes(marker)) : []
+        if (options?.strictMarker && matches.length > 1) {
+          return yield* new SyncConflictError({
+            code: "AMBIGUOUS_MARKER",
+            message: `Found ${matches.length} comments matching marker "${marker}" on ${formatRepo(repo)}#${number}: ${matches.map((m) => m.id).join(", ")}.`,
+            hint: "Pass --comment-id <IC_...> to pin a specific comment, or remove duplicate marker comments.",
+            details: {
+              repo: formatRepo(repo),
+              number,
+              marker,
+              matchingCommentIds: matches.map((m) => m.id)
+            }
+          })
+        }
+
+        const existing = matches.length > 0 ? matches[matches.length - 1] : undefined
+        if (existing) {
+          if (
+            options?.ifChanged &&
+            normalizeMarkdownForCompare(existing.body) === normalizeMarkdownForCompare(finalBody)
+          ) {
+            return {
+              id: existing.id,
+              url: existing.url,
+              updated: false,
+              unchanged: true,
+              action: "unchanged" as const
+            }
+          }
+          const updated = yield* updateIssueComment(repo, existing.id, finalBody)
+          return { ...updated, updated: true, unchanged: false, action: "updated" as const }
+        }
+
         const created = yield* addComment(repo, item.id, finalBody)
-        return { ...created, updated: false }
+        return { ...created, updated: false, unchanged: false, action: "created" as const }
       })
 
     const reopenIssue = (
@@ -3065,8 +3417,11 @@ export const GitHubClientLive: Layer.Layer<
     return {
       getTelemetry,
       getViewer,
+      getAuthStatus,
+      rawGraphql,
       getRepoMeta,
       batchGetItems,
+      batchGetSyncTargets,
       loadMapTree,
       listIssues,
       listPullRequests,

@@ -34,18 +34,24 @@ TTY output divergence, mid-body truncation, 20k-line diff 406s, 50-check caps, a
      \`bgh job 146906632611 -R owner/repo --logs --grep "fatal error"\`
    - Create / Edit / Review / Threads: \`bgh pr create\`, \`bgh pr edit\`, \`bgh pr review\`, \`bgh pr threads\`, \`bgh pr thread-resolve\`
 
-5. **Safe Wayfinder & Issue mutations (fork/external safety fires on BOTH \`--dry-run\` and live!):**
+5. **Safe Wayfinder, Issue & Batch Sync mutations (fork/external safety fires on BOTH \`--dry-run\` and live!):**
    - \`bgh map claim 276\` / \`bgh map unclaim 276\`
    - \`bgh map resolve 276 --gist "..." --answer-file ans.md\` (add \`--append-out-of-scope "..."\` for deferred sub-items)
    - \`bgh map resolve-batch 275 --from wave.json\` (\`[{ ticket: number, gist: string, answer?: string, outOfScope?: boolean, appendOutOfScope?: string[], clearFog?: string[] }]\`)
    - \`bgh map chart --from plan.json\` (dry-run preview), then \`--apply\`
-   - \`bgh issue edit 36 --remove-label needs-triage --add-label ready-for-agent\`
-   - \`bgh issue comment 209 --marker "<!-- queue-sync -->" --upsert --body-file sync.md\`
+   - \`bgh issue list --all --marker "<!-- tracked-bench-consumer: sqlgen -->"\` (auto-paginates up to 500)
+   - \`bgh issue edit 36 --remove-label needs-triage --add-label ready-for-agent --if-changed\`
+   - \`bgh issue edit 36 --replace-between "<!-- start -->" "<!-- end -->" --body-file block.md\`
+   - \`bgh issue comment 209 --marker "<!-- queue-sync -->" --upsert --if-changed --strict-marker --body-file sync.md\`
+   - \`bgh sync --from plan.json --check\` (unified diff + exit 1 on drift), \`--dry-run\` (fork safety + preview), or live batch sync
+   - Configure scoped write allowlist via \`.bgh.json\` (git root) or \`~/.config/bgh/config.json\` (\`{ "allowedWriteRepos": ["owner/repo"] }\`)
 
-6. **Search & instant local re-slicing with SQLite read cache:**
-   \`bgh search "moqx" -R owner/repo --type issue --state open --label perf\`
-   Pass \`--cache 5m\` (~12ms, 0 API calls); inspect with \`bgh cache stats\`, clear with \`bgh cache clear\`.
-   \`--stats\` ALWAYS writes to \`stderr\`, keeping \`--format json\` stdout schema stable.
+6. **Auth, raw GraphQL escape hatch, Search & SQLite read cache:**
+   - \`bgh auth token\` (raw token) & \`bgh auth status --format json\` (login, source, rate limit)
+   - \`bgh api graphql -f query='query($n:Int!){...}' -F n=209 --stats\` (reuses AuthService + retry/backoff)
+   - \`bgh search "moqx" -R owner/repo --type issue --state open --label perf\`
+   - Pass \`--cache 5m\` (~12ms, 0 API calls); inspect with \`bgh cache stats\`, clear with \`bgh cache clear\`.
+   - \`--stats\` ALWAYS writes to \`stderr\`, keeping \`--format json\` stdout schema stable.
 `
 
 const WAYFINDER_TRACKER_SNIPPET = `## Wayfinding operations (better-gh / bgh)
