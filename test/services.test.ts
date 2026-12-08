@@ -6,21 +6,29 @@ import { CacheStore, makeSqliteCacheLayer } from "../src/services/CacheStore.ts"
 import {
   GitHubClient,
   GitHubClientLive,
+  isCheckCancelled,
   isCheckFailed,
-  isCheckPending
+  isCheckInProgress,
+  isCheckPending,
+  isCheckQueued
 } from "../src/services/GitHubClient.ts"
 import { makeMockRepoResolverLayer, RepoResolver } from "../src/services/RepoResolver.ts"
 import { WayfinderService, WayfinderServiceLive } from "../src/services/WayfinderService.ts"
 
-type MockHandler = (body: { query: string; variables?: Record<string, any> }, callIdx: number) => {
+type MockHandler = (
+  body: { query: string; variables?: Record<string, any> },
+  callIdx: number,
+  meta?: { readonly url: string; readonly method: string; readonly headers: Record<string, string> }
+) => {
   readonly status?: number
   readonly headers?: Record<string, string>
-  readonly json: unknown
+  readonly json?: unknown
+  readonly text?: string
 }
 
 const makeTestLayer = (handler: MockHandler, remotes?: { origin?: { owner: string; name: string }; upstream?: { owner: string; name: string } }) => {
   let callCount = 0
-  const calls: Array<{ query: string; variables?: Record<string, any> }> = []
+  const calls: Array<{ query: string; variables?: Record<string, any>; url: string }> = []
 
   const httpLayer = Layer.succeed(
     HttpClient.HttpClient,
@@ -31,13 +39,23 @@ const makeTestLayer = (handler: MockHandler, remotes?: { origin?: { owner: strin
           request.body._tag === "Uint8Array"
             ? new TextDecoder().decode(request.body.body)
             : "{}"
-        const parsed = JSON.parse(rawBody) as { query: string; variables?: Record<string, any> }
-        calls.push(parsed)
-        const reply = handler(parsed, callCount)
-        const webResp = new Response(JSON.stringify(reply.json), {
+        let parsed: { query: string; variables?: Record<string, any> } = { query: "" }
+        try {
+          parsed = JSON.parse(rawBody) as { query: string; variables?: Record<string, any> }
+        } catch {
+          parsed = { query: "" }
+        }
+        calls.push({ ...parsed, url: request.url })
+        const reply = handler(parsed, callCount, {
+          url: request.url,
+          method: request.method,
+          headers: request.headers as Record<string, string>
+        })
+        const respBody = reply.text !== undefined ? reply.text : JSON.stringify(reply.json ?? {})
+        const webResp = new Response(respBody, {
           status: reply.status ?? 200,
           headers: {
-            "content-type": "application/json",
+            "content-type": reply.text !== undefined ? "text/plain" : "application/json",
             "x-ratelimit-remaining": "4999",
             ...(reply.headers ?? {})
           }
@@ -275,7 +293,7 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
   test("WayfinderService claim rejects already-claimed & blocked tickets and resolve updates parent map automatically", async () => {
     const updatedBodies: Array<string> = []
     const { fullLayer } = makeTestLayer((body) => {
-      if (body.query.includes("viewer {")) {
+      if (/\bviewer\s*\{/.test(body.query)) {
         return { json: { data: { viewer: { id: "U_ME", login: "clockblocker" } } } }
       }
       if (body.query.includes("issueOrPullRequest(number: 276)")) {
@@ -366,7 +384,7 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
     const createdLabels: Array<string> = []
 
     const { fullLayer, calls } = makeTestLayer((body) => {
-      if (body.query.includes("viewer {")) {
+      if (/\bviewer\s*\{/.test(body.query)) {
         return { json: { data: { viewer: { id: "U_ME", login: "clockblocker" } } } }
       }
       if (body.query.includes("nameWithOwner")) {
@@ -695,7 +713,7 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
     const mapUpdates: Array<string> = []
     const closedIds: Array<string> = []
     const { fullLayer } = makeTestLayer((body) => {
-      if (body.query.includes("viewer {")) {
+      if (/\bviewer\s*\{/.test(body.query)) {
         return { json: { data: { viewer: { id: "U_ME", login: "clockblocker" } } } }
       }
       if (body.query.includes("issueOrPullRequest")) {
@@ -754,5 +772,173 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
     expect(mapUpdates[0]).toContain("Deferred to Wave 3")
     expect(res.mapUpdated).toBe(true)
     expect(res.ticketsResolved).toHaveLength(2)
+  })
+
+  test("separates CANCELLED vs FAILURE and IN_PROGRESS vs QUEUED, and captures workflow/event metadata", async () => {
+    const { fullLayer } = makeTestLayer(() => ({
+      json: {
+        data: {
+          repository: {
+            pullRequest: {
+              number: 132,
+              title: "Cancelled CI PR",
+              url: "https://github.com/clockblocker/reflect-cpp/pull/132",
+              commits: {
+                nodes: [
+                  {
+                    commit: {
+                      oid: "1111111",
+                      statusCheckRollup: {
+                        state: "FAILURE",
+                        contexts: {
+                          totalCount: 4,
+                          pageInfo: { hasNextPage: false, endCursor: null },
+                          nodes: [
+                            {
+                              __typename: "CheckRun",
+                              name: "job-cancelled",
+                              status: "COMPLETED",
+                              conclusion: "CANCELLED",
+                              detailsUrl: "https://github.com/clockblocker/reflect-cpp/actions/runs/1/job/10",
+                              checkSuite: { workflowRun: { event: "push", runNumber: 5, workflow: { name: "linux" } } }
+                            },
+                            {
+                              __typename: "CheckRun",
+                              name: "job-running",
+                              status: "IN_PROGRESS",
+                              conclusion: null,
+                              detailsUrl: "https://github.com/clockblocker/reflect-cpp/actions/runs/1/job/11",
+                              checkSuite: { workflowRun: { event: "pull_request", runNumber: 6, workflow: { name: "macos" } } }
+                            },
+                            {
+                              __typename: "CheckRun",
+                              name: "job-queued",
+                              status: "QUEUED",
+                              conclusion: null,
+                              detailsUrl: null,
+                              checkSuite: { workflowRun: { event: "pull_request", runNumber: 6, workflow: { name: "macos" } } }
+                            },
+                            {
+                              __typename: "CheckRun",
+                              name: "job-ok",
+                              status: "COMPLETED",
+                              conclusion: "SUCCESS",
+                              detailsUrl: null,
+                              checkSuite: { workflowRun: { event: "pull_request", runNumber: 6, workflow: { name: "code-checks" } } }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }))
+
+    const res = await Effect.runPromise(
+      Effect.gen(function* () {
+        const gh = yield* GitHubClient
+        return yield* gh.getPRChecks({ owner: "clockblocker", name: "reflect-cpp" }, 132)
+      }).pipe(Effect.provide(fullLayer))
+    )
+
+    expect(res.rollup?.failed).toBe(0)
+    expect(res.rollup?.cancelled).toBe(1)
+    expect(res.rollup?.inProgress).toBe(1)
+    expect(res.rollup?.queued).toBe(1)
+    expect(res.rollup?.pending).toBe(2)
+    expect(res.rollup?.events).toEqual(["pull_request", "push"])
+    expect((res.rollup?.checks ?? []).filter(isCheckFailed)).toHaveLength(0)
+    expect((res.rollup?.checks ?? []).filter(isCheckCancelled).map((c) => c.name)).toEqual(["job-cancelled"])
+    expect((res.rollup?.checks ?? []).filter(isCheckInProgress).map((c) => c.name)).toEqual(["job-running"])
+    expect((res.rollup?.checks ?? []).filter(isCheckQueued).map((c) => c.name)).toEqual(["job-queued"])
+  })
+
+  test("getPRDiff transparently falls back to paginated REST /pulls/N/files on HTTP 406 too_large", async () => {
+    const { fullLayer, calls } = makeTestLayer((_body, _idx, meta) => {
+      if (meta?.url.endsWith("/pulls/209")) {
+        return {
+          status: 406,
+          json: {
+            message: "Sorry, the diff exceeded the maximum number of lines (20000)",
+            errors: [{ resource: "PullRequest", field: "diff", code: "too_large" }]
+          }
+        }
+      }
+      if (meta?.url.includes("/pulls/209/files")) {
+        return {
+          json: [
+            {
+              filename: "include/rfl/Tuple.hpp",
+              status: "modified",
+              additions: 10,
+              deletions: 2,
+              patch: "@@ -1,3 +1,5 @@\n-old\n+new"
+            }
+          ]
+        }
+      }
+      return { json: {} }
+    })
+
+    const res = await Effect.runPromise(
+      Effect.gen(function* () {
+        const gh = yield* GitHubClient
+        return yield* gh.getPRDiff({ owner: "clockblocker", name: "reflect-cpp" }, 209)
+      }).pipe(Effect.provide(fullLayer))
+    )
+
+    expect(res.source).toBe("files_fallback")
+    expect(res.diff).toContain("diff --git a/include/rfl/Tuple.hpp b/include/rfl/Tuple.hpp")
+    expect(res.diff).toContain("+new")
+    expect(calls).toHaveLength(2)
+  })
+
+  test("getPRCommits returns full untruncated subject, body, and committedDate", async () => {
+    const longSubject =
+      "fix(error): preserve structured Error::details() paths in FieldVariantReader and ParserTaggedUnion without truncation"
+    const { fullLayer } = makeTestLayer(() => ({
+      json: {
+        data: {
+          repository: {
+            pullRequest: {
+              title: "Queue",
+              commits: {
+                totalCount: 1,
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [
+                  {
+                    commit: {
+                      oid: "d83aefd123456",
+                      abbreviatedOid: "d83aefd",
+                      message: `${longSubject}\n\nDetailed compile-time rationale in commit body.`,
+                      authoredDate: "2026-11-28T10:00:00Z",
+                      committedDate: "2026-12-01T12:00:00Z",
+                      author: { name: "Denis", user: { login: "clockblocker" } },
+                      statusCheckRollup: { state: "SUCCESS" }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }))
+
+    const res = await Effect.runPromise(
+      Effect.gen(function* () {
+        const gh = yield* GitHubClient
+        return yield* gh.getPRCommits({ owner: "clockblocker", name: "reflect-cpp" }, 209)
+      }).pipe(Effect.provide(fullLayer))
+    )
+
+    expect(res.commits[0]?.subject).toBe(longSubject)
+    expect(res.commits[0]?.body).toContain("compile-time rationale")
+    expect(res.commits[0]?.committedDate).toBe("2026-12-01T12:00:00Z")
   })
 })

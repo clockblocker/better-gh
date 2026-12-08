@@ -255,8 +255,7 @@ const mapAuditCommand = Command.make(
         depth: config.depth,
         cacheTtlSeconds: shared.cacheTtlSeconds
       })
-      const stats = yield* gh.getTelemetry
-      yield* emitOutput(renderAuditReport(report, shared.format, stats, shared.stats), shared)
+      yield* emitOutput(renderAuditReport(report, shared.format), shared)
     })
 ).pipe(
   Command.withDescription(

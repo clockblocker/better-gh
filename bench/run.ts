@@ -32,8 +32,8 @@ interface ScenarioComparison {
 }
 
 const REPO = "clockblocker/reflect-cpp"
-const BIN = fs.existsSync(path.resolve("dist/better-gh"))
-  ? [path.resolve("dist/better-gh")]
+const BIN = fs.existsSync(path.resolve("dist/bgh"))
+  ? [path.resolve("dist/bgh")]
   : ["bun", "run", path.resolve("src/bin.ts")]
 
 const runCmd = async (

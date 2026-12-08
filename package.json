@@ -1,7 +1,7 @@
 {
   "name": "better-gh",
-  "version": "0.2.0",
-  "description": "An Effect-powered, agent-first GitHub CLI built with Bun — batched GraphQL, Wayfinder issue-graph ops, progressive disclosure, and safe mutations.",
+  "version": "0.3.0",
+  "description": "bgh — an Effect v4 + Bun agent-first GitHub CLI: batched GraphQL, Wayfinder issue-graph ops, mega-PR inspection, progressive disclosure, SQLite cache, and safe mutations.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -11,6 +11,7 @@
   "keywords": [
     "github",
     "cli",
+    "bgh",
     "effect",
     "bun",
     "wayfinder",
@@ -19,15 +20,15 @@
   ],
   "type": "module",
   "bin": {
-    "better-gh": "./src/bin.ts",
-    "bgh": "./src/bin.ts"
+    "bgh": "./src/bin.ts",
+    "better-gh": "./src/bin.ts"
   },
   "scripts": {
     "dev": "bun run src/bin.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "bench": "bun run bench/run.ts",
-    "build": "bun build src/bin.ts --compile --outfile dist/better-gh"
+    "build": "bun build src/bin.ts --compile --outfile dist/bgh"
   },
   "dependencies": {
     "@effect/platform-bun": "4.2.1",

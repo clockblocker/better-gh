@@ -10,6 +10,15 @@ import { GitHubClientLive } from "./services/GitHubClient.ts"
 import { RepoResolverLive } from "./services/RepoResolver.ts"
 import { WayfinderServiceLive } from "./services/WayfinderService.ts"
 
+// Gracefully exit on broken pipes (e.g. `bgh ... | head -n 5`) with exit 0 and no stack trace!
+const ignoreEpipe = (err: NodeJS.ErrnoException) => {
+  if (err?.code === "EPIPE") {
+    process.exit(0)
+  }
+}
+process.stdout.on("error", ignoreEpipe)
+process.stderr.on("error", ignoreEpipe)
+
 const CacheLayer = makeSqliteCacheLayer().pipe(
   Layer.catch(() => CacheNoopLive)
 )
@@ -37,8 +46,7 @@ const inferHelpHint = (): string => {
 
 // Concise, agent-friendly CLI formatting:
 // - Explicit `--help` omits noisy global/wizard flags and summarizes inherited flags.
-// - Parse errors (`InvalidInvocation`) print ONLY the concise error + 1-line usage + `--help` hint on stderr
-//   (never a 40-line help wall burying the actual error!).
+// - Parse errors (`InvalidInvocation`) print ONLY the concise error + 1-line usage + `--help` hint on stderr.
 const AgentCliFormatter = CliOutput.layer(
   CliOutput.defaultFormatter({
     colors: false,
@@ -112,13 +120,12 @@ const isBetterGhError = (u: unknown): u is BetterGhError =>
   BETTER_GH_TAGS.has((u as any)._tag)
 
 const program = Command.run(rootCommand, {
-  version: "0.2.0"
+  version: "0.3.0"
 }).pipe(
   Effect.provide(AppLayer),
   Effect.catchCause((cause) => {
     const failure = Cause.squash(cause)
     if (CliError.isCliError(failure)) {
-      // InvalidInvocation errors were already rendered concisely by AgentCliPresenter
       if (failure._tag !== "ShowHelp") {
         const msg = (failure as any).message ?? String(failure)
         const hint = inferHelpHint()

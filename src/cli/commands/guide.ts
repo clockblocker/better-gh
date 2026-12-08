@@ -3,47 +3,45 @@ import { Command, Flag } from "effect/cli"
 import { CacheStore } from "../../services/CacheStore.ts"
 import { emitOutput, readSharedConfig } from "../shared.ts"
 
-const AGENT_GUIDE = `# better-gh (alias: bgh) — Agentic GitHub CLI Quick Reference
+const AGENT_GUIDE = `# bgh (better-gh) — Agentic GitHub CLI Quick Reference
 
-Use \`bgh\` / \`better-gh\` instead of shell/python loops over \`gh\` to eliminate N+1 API calls,
-TTY output divergence, mid-body truncation, 50-check caps, and fragile sub-issue/blocker wiring.
+Use \`bgh\` instead of shell/python loops over \`gh\` to eliminate N+1 API calls,
+TTY output divergence, mid-body truncation, 20k-line diff 406s, 50-check caps, and fragile sub-issue/blocker wiring.
 
 ## Core Patterns
 
-1. **Load a Wayfinder map at low resolution (1 GraphQL call):**
-   \`bgh map view 275 -R owner/repo\`
-   Add \`--depth 2\` for nested lane maps, \`--detail summary\` for previews, or \`--detail full --section "Question,Verified Locations"\` (smart H2/H3 deduplication; add \`--shallow\` for direct text only).
+1. **Wayfinder maps (1 GraphQL call):**
+   \`bgh map view 275 -R owner/repo\` (add \`--depth 2\` for nested lane maps)
+   \`bgh map frontier 275 -R owner/repo --next --claim\`
+   \`bgh map audit 275\` / \`bgh map graph 275 --graph-format mermaid\`
 
-2. **Get the actionable frontier (open, unassigned, 0 open blockers):**
-   \`bgh map frontier 275 -R owner/repo\`
-   \`bgh map frontier 275 -R owner/repo --next --claim\`  # atomically pick + claim
+2. **Batch-fetch ranges, lists, sticky \`owner/repo#a,b\`, or URLs in 1 call:**
+   \`bgh get clockblocker/refl-cpp-workbench#33,36,61 clockblocker/reflect-cpp#209,274 --detail index\`
+   \`bgh get 275..286 -R owner/repo --section "Question,Verified Locations" --max-chars 8000 --page 1\`
 
-3. **Batch-read ranges, lists, cross-repo \`owner/repo#a,b\`, or mixed issue/PR URLs in 1 call:**
-   \`bgh get 275..286 -R owner/repo --detail summary\`
-   \`bgh get owner/repo-a#33,36,61 owner/repo-b#209,274 --detail index\`  # multi-repo prefixed!
-   \`bgh get 275..286 -R owner/repo --detail full --max-chars 8000 --page 1\`  # whole-item paging!
+3. **Mega-PR & Issue comments (index, slice by marker/index/section, grep, page):**
+   \`bgh comments 209 -R owner/repo\`  # index with IDs, sizes, markers, headings
+   \`bgh comments 209 --marker "<!-- for-agents -->" --section "Full Queue Index"\`
+   \`bgh comments 209 --index 2 --grep "Score" --max-chars 8000 --page 1\`
 
-4. **Safe Wayfinder lifecycle mutations (fork/upstream safety fires on BOTH \`--dry-run\` and live!):**
-   - Claim / Unclaim: \`bgh map claim 276\` / \`bgh map unclaim 276\`
-   - Resolve single: \`bgh map resolve 276 --gist "Decision summary" --answer-file answer.md\` (add \`--no-map-update\` for parallel workers)
-   - Resolve wave atomically: \`bgh map resolve-batch 275 --from decisions.json\` (single atomic map edit!)
-   - Audit / Graph: \`bgh map audit 275\` / \`bgh map graph 275 --graph-format mermaid\`
-   - Declarative chart (dry-run by default): \`bgh map chart --from plan.json --apply\`
+4. **PR inspection, CI matrices, failure logs & shipping (zero \`gh\` fallback):**
+   - Inspect: \`bgh pr view 209\`, \`bgh pr list --all --stack\`, \`bgh pr files 209 --group-by dir --sort churn --exclude-tests\`, \`bgh pr commits 209 --grep "tuple" --stats-by-type\`
+   - Diff (auto-falls back past GitHub's 20k-line HTTP 406 cap!): \`bgh pr diff 209 --file Tuple.hpp\`
+   - CI & Logs (all jobs paginated, separates failed vs cancelled vs in_progress vs queued):
+     \`bgh pr checks 209,210,211 --failed-only --dedupe --logs\`
+     \`bgh job 146906632611 -R owner/repo --logs --grep "fatal error"\`
+   - Create / Edit / Review / Threads: \`bgh pr create\`, \`bgh pr edit\`, \`bgh pr review\`, \`bgh pr threads\`, \`bgh pr thread-resolve\`
 
-5. **Full PR shipping & review loop (zero \`gh\` fallback):**
-   - Inspect: \`bgh pr view 274\` (mega-PR comment safe; pass \`--comments latest|all\`), \`bgh pr files 274\`, \`bgh pr commits 274\`, \`bgh pr diff 274 --file Reader.hpp\`
-   - CI & failure logs (all jobs paginated, never capped at 50): \`bgh pr checks 274 --failed-only --logs\`
-   - Review threads: \`bgh pr threads 274\` / \`bgh pr thread-resolve <thread-id>\`
-   - Create / Edit / Review: \`bgh pr create\`, \`bgh pr edit 274 --body-file desc.md --ready\`, \`bgh pr review 274 --event approve\`
-
-6. **Issues & idempotent marker comments:**
+5. **Safe Wayfinder & Issue mutations (fork/external safety fires on BOTH \`--dry-run\` and live!):**
+   - \`bgh map claim 276\` / \`bgh map unclaim 276\`
+   - \`bgh map resolve 276 --gist "..." --answer-file ans.md\` (or \`bgh map resolve-batch 275 --from wave.json\`)
+   - \`bgh map chart --from plan.json\` (dry-run preview), then \`--apply\`
    - \`bgh issue edit 36 --remove-label needs-triage --add-label ready-for-agent\`
-   - \`bgh issue reopen 36 --comment "Re-opening for Wave 2"\`
    - \`bgh issue comment 209 --marker "<!-- queue-sync -->" --upsert --body-file sync.md\`
 
-7. **Instant repeated zooms/slices with SQLite read cache:**
-   Add \`--cache 60s\` to slice sections/pages locally in ~12ms with 0 extra API calls.
-   Inspect/clear cache with \`bgh cache stats\` / \`bgh cache clear\`.
+6. **Instant local re-slicing with SQLite read cache:**
+   Pass \`--cache 5m\` (~12ms, 0 API calls); inspect with \`bgh cache stats\`, clear with \`bgh cache clear\`.
+   \`--stats\` ALWAYS writes to \`stderr\`, keeping \`--format json\` stdout schema stable.
 `
 
 const WAYFINDER_TRACKER_SNIPPET = `## Wayfinding operations (better-gh / bgh)

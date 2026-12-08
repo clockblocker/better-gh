@@ -116,7 +116,11 @@ export const formatAgentError = (error: BetterGhError): {
         message: error.message,
         hint: error.retryable
           ? "Transient GitHub API failure after retries. Retry shortly."
-          : `HTTP ${error.status} from ${error.endpoint}. Check repo access and token scopes.`,
+          : error.status === 406
+            ? "HTTP 406 (payload/diff too large or unsupported Accept header). Use --file filtering, --stat-only, or `bgh pr files`."
+            : error.status === 404
+              ? `HTTP 404 from ${error.endpoint}. Verify the repo, number, or job ID exists.`
+              : `HTTP ${error.status} from ${error.endpoint}. Check repo access and token scopes.`,
         details: { status: error.status, endpoint: error.endpoint }
       }
     case "GitHubGraphQLError":

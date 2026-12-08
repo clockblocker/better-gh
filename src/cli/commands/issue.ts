@@ -13,6 +13,7 @@ import {
   readSharedConfig,
   readTextInput
 } from "../shared.ts"
+import { commentsCommand } from "./comments.ts"
 
 const issueListCommand = Command.make(
   "list",
@@ -898,13 +899,14 @@ const issueLinkCommand = Command.make(
 
 export const issueCommand = Command.make("issue").pipe(
   Command.withDescription(
-    "Agent-first issue operations (list, create, edit, comment, comment-edit, close, reopen, link)."
+    "Agent-first issue operations (list, create, edit, comment, comments, comment-edit, close, reopen, link)."
   ),
   Command.withSubcommands([
     issueListCommand,
     issueCreateCommand,
     issueEditCommand,
     issueCommentCommand,
+    commentsCommand,
     issueCommentEditCommand,
     issueCloseCommand,
     issueReopenCommand,

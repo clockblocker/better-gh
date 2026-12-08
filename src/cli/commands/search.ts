@@ -15,7 +15,11 @@ export const searchCommand = Command.make(
     limit: Flag.Int("limit").pipe(
       Flag.withAlias("L"),
       Flag.withDefault(20),
-      Flag.withDescription("Maximum results to return (up to 50).")
+      Flag.withDescription("Maximum results to return (auto-paginates cleanly up to 500).")
+    ),
+    all: Flag.Boolean("all").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Fetch all results (up to 500, auto-paginated in lightweight batches).")
     ),
     allRepos: Flag.Boolean("all-repos").pipe(
       Flag.withDefault(false),
@@ -39,7 +43,7 @@ export const searchCommand = Command.make(
       }
 
       const result = yield* gh.search(fullQuery, {
-        limit: config.limit,
+        limit: config.all ? 500 : config.limit,
         includeBodies: config.detail !== "index" || shared.format !== "compact",
         cacheTtlSeconds: shared.cacheTtlSeconds
       })
@@ -51,8 +55,8 @@ export const searchCommand = Command.make(
             {
               query: fullQuery,
               totalCount: result.totalCount,
-              items: result.items,
-              ...(shared.stats ? { _stats: stats } : {})
+              count: result.items.length,
+              items: result.items
             },
             null,
             2
@@ -76,10 +80,18 @@ export const searchCommand = Command.make(
         return
       }
 
-      const header = `# Search (${result.items.length} of ${result.totalCount}): \`${fullQuery}\``
+      const moreHint =
+        result.totalCount > result.items.length
+          ? ` (pass --limit ${Math.min(500, result.totalCount)} or --all)`
+          : ""
+      const header = `# Search (${result.items.length} of ${result.totalCount}): \`${fullQuery}\`${moreHint}`
       yield* emitOutput(
         result.items.length > 0 ? `${header}\n\n${renderedItems}` : `${header}\n\n_(no matches)_`,
         shared
       )
     })
-).pipe(Command.withDescription("Search GitHub issues and PRs with clean flat output and auto repo scoping."))
+).pipe(
+  Command.withDescription(
+    "Search GitHub issues and PRs with lightweight auto-pagination (up to 500, no 504 timeouts) and auto repo scoping."
+  )
+)

@@ -27,7 +27,9 @@ export const sharedFlags = {
   ),
   maxChars: Flag.Int("max-chars").pipe(
     Flag.withDefault(0),
-    Flag.withDescription("Budget-aware pagination cap in characters (0 = unlimited). Never blind-truncates mid-item.")
+    Flag.withDescription(
+      "Budget-aware pagination cap in characters (0 = unlimited). Splits oversized items across pages cleanly."
+    )
   ),
   page: Flag.Int("page").pipe(
     Flag.withDefault(1),
@@ -35,7 +37,7 @@ export const sharedFlags = {
   ),
   stats: Flag.Boolean("stats").pipe(
     Flag.withDefault(false),
-    Flag.withDescription("Emit API call count, latency, rate-limit cost, and token telemetry.")
+    Flag.withDescription("Emit API call count, latency, rate-limit cost, and token telemetry to stderr.")
   ),
   allowExternal: Flag.Boolean("allow-external").pipe(
     Flag.withDefault(false),
@@ -43,9 +45,9 @@ export const sharedFlags = {
   )
 }
 
-export const rootBase = Command.make("better-gh").pipe(
+export const rootBase = Command.make("bgh").pipe(
   Command.withDescription(
-    "Effect-powered, agent-first GitHub CLI (alias: bgh): batched GraphQL, Wayfinder maps, full PR workflows, progressive disclosure, and safe mutations."
+    "Effect-powered, agent-first GitHub CLI (also available as better-gh): batched GraphQL, Wayfinder maps, full PR workflows, progressive disclosure, and safe mutations."
   ),
   Command.withSharedFlags(sharedFlags)
 )
@@ -124,6 +126,17 @@ export const detailFlag = (defaultLevel: DetailLevel) =>
     Flag.withDescription("Progressive disclosure level: index (1-line), summary (preview), or full.")
   )
 
+const writeSafe = (stream: NodeJS.WriteStream, text: string): void => {
+  try {
+    stream.write(text)
+  } catch (err: any) {
+    if (err?.code === "EPIPE") {
+      process.exit(0)
+    }
+    throw err
+  }
+}
+
 export const emitOutput = (
   content: string,
   shared: SharedConfig
@@ -132,9 +145,10 @@ export const emitOutput = (
     const gh = yield* GitHubClient
     const stats = yield* gh.getTelemetry
     yield* Effect.sync(() => {
-      process.stdout.write(content.endsWith("\n") ? content : `${content}\n`)
-      if (shared.stats && shared.format !== "json") {
-        process.stderr.write(`${renderStatsLine(stats, content.length)}\n`)
+      writeSafe(process.stdout, content.endsWith("\n") ? content : `${content}\n`)
+      // ALWAYS write telemetry to stderr (even for json/jsonl!) so stdout schema never mutates.
+      if (shared.stats) {
+        writeSafe(process.stderr, `${renderStatsLine(stats, content.length)}\n`)
       }
     })
   })

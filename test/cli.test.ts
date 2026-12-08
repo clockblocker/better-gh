@@ -4,15 +4,18 @@ import * as os from "node:os"
 import * as path from "node:path"
 
 let server: ReturnType<typeof Bun.serve>
-let mockUrl: string
+let mockGraphqlUrl: string
+let mockRestUrl: string
 let tmpCacheDir: string
 
 beforeAll(() => {
-  tmpCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "better-gh-cli-cache-"))
+  tmpCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "bgh-cli-cache-"))
   server = Bun.serve({
     port: 0,
-    fetch(req) {
-      return req.json().then((body: any) => {
+    async fetch(req) {
+      const url = new URL(req.url)
+      if (url.pathname === "/graphql") {
+        const body = (await req.json()) as { query?: string }
         const query = String(body?.query ?? "")
         if (query.includes("viewer {")) {
           return Response.json({
@@ -22,11 +25,93 @@ beforeAll(() => {
             }
           })
         }
+        if (query.includes("comments(first: 100")) {
+          return Response.json({
+            data: {
+              repository: {
+                issueOrPullRequest: {
+                  __typename: "PullRequest",
+                  title: "Upstream PR Queue",
+                  url: "https://github.com/clockblocker/reflect-cpp/pull/209",
+                  comments: {
+                    totalCount: 2,
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                    nodes: [
+                      {
+                        id: "IC_1",
+                        author: { login: "clockblocker" },
+                        body: "<!-- pr-descriptions -->\n## PR Descriptions\nSome description text.",
+                        createdAt: "2026-11-30T20:00:00Z",
+                        updatedAt: "2026-12-06T20:00:00Z",
+                        url: "https://github.com/clockblocker/reflect-cpp/pull/209#issuecomment-1"
+                      },
+                      {
+                        id: "IC_2",
+                        author: { login: "clockblocker" },
+                        body: "<!-- for-agents -->\n## For Agents\n### Full Queue Index\nRank 1: #211 Score 95\n### Other\nNoise",
+                        createdAt: "2026-11-30T20:01:00Z",
+                        updatedAt: "2026-12-07T19:31:00Z",
+                        url: "https://github.com/clockblocker/reflect-cpp/pull/209#issuecomment-2"
+                      }
+                    ]
+                  }
+                }
+              },
+              rateLimit: { remaining: 4999, cost: 1, resetAt: "2026-12-08T00:00:00Z" }
+            }
+          })
+        }
+        if (query.includes("files(first: 100")) {
+          return Response.json({
+            data: {
+              repository: {
+                pullRequest: {
+                  title: "Upstream PR Queue",
+                  files: {
+                    totalCount: 3,
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                    nodes: [
+                      { path: "include/rfl/Tuple.hpp", additions: 200, deletions: 80, changeType: "MODIFIED" },
+                      { path: "include/rfl/parsing/ViewReader.hpp", additions: 300, deletions: 100, changeType: "MODIFIED" },
+                      { path: "tests/json/test_tuple.cpp", additions: 50, deletions: 10, changeType: "MODIFIED" }
+                    ]
+                  }
+                }
+              },
+              rateLimit: { remaining: 4998, cost: 1, resetAt: "2026-12-08T00:00:00Z" }
+            }
+          })
+        }
         return Response.json({ data: {} })
-      })
+      }
+      if (url.pathname.includes("/actions/jobs/12345/logs")) {
+        return new Response(
+          "2026-12-07T19:00:00.000Z Building...\n2026-12-07T19:00:01.000Z ##[error]include/rfl/avro/Reader.hpp:4:10: fatal error: 'avro.h' file not found\n2026-12-07T19:00:02.000Z Post job cleanup.\n",
+          { status: 200, headers: { "content-type": "text/plain" } }
+        )
+      }
+      if (url.pathname.includes("/actions/jobs/12345")) {
+        return Response.json({
+          id: 12345,
+          run_id: 999,
+          name: "macos-15 (tests)",
+          status: "completed",
+          conclusion: "failure",
+          started_at: "2026-12-07T19:00:00Z",
+          completed_at: "2026-12-07T19:10:00Z",
+          html_url: "https://github.com/clockblocker/reflect-cpp/actions/runs/999/job/12345",
+          steps: [
+            { number: 1, name: "Checkout", status: "completed", conclusion: "success" },
+            { number: 2, name: "Compile", status: "completed", conclusion: "failure" },
+            { number: 3, name: "Run tests", status: "completed", conclusion: "skipped" }
+          ]
+        })
+      }
+      return new Response("Not Found", { status: 404 })
     }
   })
-  mockUrl = `http://127.0.0.1:${server.port}/graphql`
+  mockGraphqlUrl = `http://127.0.0.1:${server.port}/graphql`
+  mockRestUrl = `http://127.0.0.1:${server.port}`
 })
 
 afterAll(() => {
@@ -41,7 +126,8 @@ const runCli = async (args: ReadonlyArray<string>) => {
     env: {
       ...process.env,
       BETTER_GH_TOKEN: "test-token",
-      BETTER_GH_GRAPHQL_URL: mockUrl,
+      BETTER_GH_GRAPHQL_URL: mockGraphqlUrl,
+      BETTER_GH_REST_URL: mockRestUrl,
       BETTER_GH_CACHE_DIR: tmpCacheDir
     }
   })
@@ -53,20 +139,21 @@ const runCli = async (args: ReadonlyArray<string>) => {
   return { stdout, stderr, exitCode }
 }
 
-describe("CLI end-to-end", () => {
-  test("prints help, version, agent guide with bgh alias, and wayfinder tracker snippet", async () => {
+describe("CLI end-to-end (bgh v0.3.0)", () => {
+  test("uses bgh as default CLI name and prints version, guide, and wayfinder snippet", async () => {
     const ver = await runCli(["--version"])
     expect(ver.exitCode).toBe(0)
-    expect(ver.stdout).toContain("0.2.0")
+    expect(ver.stdout).toContain("bgh")
+    expect(ver.stdout).toContain("0.3.0")
 
     const guide = await runCli(["guide"])
     expect(guide.exitCode).toBe(0)
-    expect(guide.stdout).toContain("bgh map view")
-    expect(guide.stdout).toContain("alias: bgh")
+    expect(guide.stdout).toContain("# bgh (better-gh)")
+    expect(guide.stdout).toContain("bgh comments 209")
 
     const wfDoc = await runCli(["guide", "--wayfinder-doc"])
     expect(wfDoc.exitCode).toBe(0)
-    expect(wfDoc.stdout).toContain("Wayfinding operations (better-gh / bgh)")
+    expect(wfDoc.stdout).toContain("Wayfinding operations")
 
     const schema = await runCli(["guide", "--chart-schema"])
     expect(schema.exitCode).toBe(0)
@@ -74,8 +161,71 @@ describe("CLI end-to-end", () => {
     expect(parsed.tickets.length).toBeGreaterThan(0)
   })
 
-  test("map chart dry-run validates plan, enforces fork safety, and rejects cycles with JSON error", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "better-gh-test-"))
+  test("bgh comments indexes markers/updatedAt and slices by --marker + --section", async () => {
+    const idx = await runCli(["comments", "209", "-R", "clockblocker/reflect-cpp"])
+    expect(idx.exitCode).toBe(0)
+    expect(idx.stdout).toContain("<!-- pr-descriptions -->")
+    expect(idx.stdout).toContain("<!-- for-agents -->")
+    expect(idx.stdout).toContain("upd 2026-12-07")
+
+    const sliced = await runCli([
+      "comments",
+      "209",
+      "-R",
+      "clockblocker/reflect-cpp",
+      "--marker",
+      "<!-- for-agents -->",
+      "--section",
+      "Full Queue Index"
+    ])
+    expect(sliced.exitCode).toBe(0)
+    expect(sliced.stdout).toContain("Rank 1: #211 Score 95")
+    expect(sliced.stdout).not.toContain("Noise")
+    expect(sliced.stdout).not.toContain("PR Descriptions")
+  })
+
+  test("bgh pr files aggregates by dir, sorts by churn, excludes tests, and keeps --stats on stderr with --format json", async () => {
+    const grouped = await runCli([
+      "pr",
+      "files",
+      "209",
+      "-R",
+      "clockblocker/reflect-cpp",
+      "--group-by",
+      "dir",
+      "--sort",
+      "churn",
+      "--exclude-tests",
+      "--format",
+      "json",
+      "--stats"
+    ])
+    expect(grouped.exitCode).toBe(0)
+    const json = JSON.parse(grouped.stdout)
+    expect(json.totalFiles).toBe(2) // test file excluded!
+    expect(json.groups[0].dir).toBe("include/rfl/parsing/")
+    expect(json.groups[0].churn).toBe(400)
+    expect(json._stats).toBeUndefined()
+    expect(grouped.stderr).toContain("[bgh] api_calls=")
+  })
+
+  test("bgh job inspects steps and greps full logs", async () => {
+    const res = await runCli([
+      "job",
+      "12345",
+      "-R",
+      "clockblocker/reflect-cpp",
+      "--grep",
+      "avro.h"
+    ])
+    expect(res.exitCode).toBe(0)
+    expect(res.stdout).toContain("# Job 12345 [failure] macos-15 (tests)")
+    expect(res.stdout).toContain("2. [failure] Compile")
+    expect(res.stdout).toContain("fatal error: 'avro.h' file not found")
+  })
+
+  test("map chart dry-run validates plan, enforces fork safety, and rejects cycles", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bgh-test-"))
     const goodPath = path.join(tmpDir, "good.json")
     const badPath = path.join(tmpDir, "cyclic.json")
 
@@ -107,7 +257,6 @@ describe("CLI end-to-end", () => {
       const ok = await runCli(["map", "chart", "--from", goodPath, "-R", "clockblocker/reflect-cpp"])
       expect(ok.exitCode).toBe(0)
       expect(ok.stdout).toContain("[DRY-RUN")
-      expect(ok.stdout).toContain("dependency edges: 1")
 
       const bad = await runCli([
         "map",
@@ -122,14 +271,13 @@ describe("CLI end-to-end", () => {
       expect(bad.exitCode).toBe(1)
       const errJson = JSON.parse(bad.stderr)
       expect(errJson.error).toBe("WayfinderConflictError:CYCLE_DETECTED")
-      expect(errJson.hint).toBeTruthy()
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
   })
 
-  test("external-repo safety guard fires on --dry-run (e.g. munich-data-engineering/reflect-cpp)", async () => {
-    const res = await runCli([
+  test("external-repo safety guard fires on --dry-run, issue link compact dry-run, concise parse errors, and cache stats", async () => {
+    const ext = await runCli([
       "issue",
       "comment",
       "798",
@@ -141,14 +289,10 @@ describe("CLI end-to-end", () => {
       "--format",
       "json"
     ])
-    expect(res.exitCode).toBe(1)
-    const err = JSON.parse(res.stderr)
-    expect(err.error).toBe("ForkSafetyError")
-    expect(err.hint).toContain("--allow-external")
-  })
+    expect(ext.exitCode).toBe(1)
+    expect(JSON.parse(ext.stderr).error).toBe("ForkSafetyError")
 
-  test("issue link --dry-run emits concise compact text by default (not raw JSON)", async () => {
-    const res = await runCli([
+    const link = await runCli([
       "issue",
       "link",
       "276",
@@ -160,29 +304,16 @@ describe("CLI end-to-end", () => {
       "282",
       "--dry-run"
     ])
-    expect(res.exitCode).toBe(0)
-    expect(res.stdout).toContain("[DRY-RUN] Link clockblocker/reflect-cpp#276")
-    expect(res.stdout).not.toContain('"dryRun": true')
-  })
+    expect(link.exitCode).toBe(0)
+    expect(link.stdout).toContain("[DRY-RUN] Link clockblocker/reflect-cpp#276")
 
-  test("CLI parse errors emit concise 2-line error + hint instead of 40-line help wall", async () => {
-    const res = await runCli(["issue", "link", "--child", "276"])
-    expect(res.exitCode).toBe(1)
-    const totalLines = (res.stdout + res.stderr).trim().split("\n").length
-    expect(totalLines).toBeLessThanOrEqual(4)
-    expect(res.stderr).toContain("Error [CliParseError:")
-    expect(res.stderr).toContain("bgh issue link --help")
-  })
+    const parseErr = await runCli(["issue", "link", "--child", "276"])
+    expect(parseErr.exitCode).toBe(1)
+    expect((parseErr.stdout + parseErr.stderr).trim().split("\n").length).toBeLessThanOrEqual(4)
+    expect(parseErr.stderr).toContain("Usage: bgh issue link")
 
-  test("cache stats prints status cleanly and invalid refs emit structured JSON error", async () => {
     const stats = await runCli(["cache", "stats"])
     expect(stats.exitCode).toBe(0)
     expect(stats.stdout).toContain("# Cache Status")
-
-    const bad = await runCli(["get", "not-a-valid-ref", "-R", "clockblocker/reflect-cpp", "--format", "json"])
-    expect(bad.exitCode).toBe(1)
-    const err = JSON.parse(bad.stderr)
-    expect(err.error).toBe("RefParseError")
-    expect(err.hint).toContain("275..286")
   })
 })

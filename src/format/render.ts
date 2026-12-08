@@ -40,6 +40,30 @@ export interface RenderOptions {
 
 export const estimateTokens = (text: string): number => Math.ceil(text.length / 4)
 
+/**
+ * Splits a single oversized block (> maxChars) cleanly on paragraph or newline boundaries
+ * into sequential pages so `--page 2`, `--page 3`, ... advance deterministically without
+ * blind truncation or repeating Page 1.
+ */
+const splitOversizedBlock = (block: string, maxChars: number): ReadonlyArray<string> => {
+  const safeCap = Math.max(200, maxChars)
+  const chunks: Array<string> = []
+  let remaining = block
+
+  while (remaining.length > safeCap) {
+    // Prefer splitting at double-newline (paragraph), then single newline, then whitespace
+    let cut = remaining.lastIndexOf("\n\n", safeCap)
+    if (cut < safeCap * 0.4) cut = remaining.lastIndexOf("\n", safeCap)
+    if (cut < safeCap * 0.4) cut = remaining.lastIndexOf(" ", safeCap)
+    if (cut <= 0) cut = safeCap
+
+    chunks.push(remaining.slice(0, cut).trimEnd())
+    remaining = remaining.slice(cut).replace(/^\n+/, "")
+  }
+  if (remaining.length > 0) chunks.push(remaining)
+  return chunks
+}
+
 export const paginateBlocks = (
   blocks: ReadonlyArray<string>,
   maxChars: number,
@@ -51,6 +75,7 @@ export const paginateBlocks = (
   readonly shownStart: number
   readonly shownEnd: number
   readonly totalItems: number
+  readonly outOfRange: boolean
 } => {
   if (blocks.length === 0) {
     return {
@@ -59,7 +84,8 @@ export const paginateBlocks = (
       currentPage: 1,
       shownStart: 0,
       shownEnd: 0,
-      totalItems: 0
+      totalItems: 0,
+      outOfRange: false
     }
   }
 
@@ -70,21 +96,42 @@ export const paginateBlocks = (
       currentPage: 1,
       shownStart: 1,
       shownEnd: blocks.length,
-      totalItems: blocks.length
+      totalItems: blocks.length,
+      outOfRange: false
     }
   }
 
-  // Group whole item blocks into budget-respecting pages (never blind-cut mid-ticket!)
-  const pages: Array<{ readonly start: number; readonly end: number; readonly items: Array<string> }> = []
+  // Pack whole items into pages; if a single item exceeds maxChars, split it cleanly across
+  // sequential pages on paragraph/line boundaries so every character is reachable via --page N.
+  const pages: Array<{
+    readonly start: number
+    readonly end: number
+    readonly part?: string
+    readonly items: Array<string>
+  }> = []
   let current: Array<string> = []
   let currentStart = 0
   let currentLen = 0
 
   for (let i = 0; i < blocks.length; i++) {
-    let block = blocks[i]!
+    const block = blocks[i]!
     if (block.length > maxChars) {
-      const hardCap = Math.max(200, maxChars - 120)
-      block = `${block.slice(0, hardCap).trimEnd()}\n\n[... item body clipped at ${hardCap}/${block.length} chars; pass --max-chars 0 or --section <heading> for full content]`
+      if (current.length > 0) {
+        pages.push({ start: currentStart + 1, end: i, items: current })
+        current = []
+        currentLen = 0
+      }
+      const slices = splitOversizedBlock(block, maxChars)
+      for (let s = 0; s < slices.length; s++) {
+        pages.push({
+          start: i + 1,
+          end: i + 1,
+          part: `part ${s + 1}/${slices.length}`,
+          items: [slices[s]!]
+        })
+      }
+      currentStart = i + 1
+      continue
     }
 
     const addedLen = current.length === 0 ? block.length : block.length + 2
@@ -94,6 +141,7 @@ export const paginateBlocks = (
       currentStart = i
       currentLen = block.length
     } else {
+      if (current.length === 0) currentStart = i
       current.push(block)
       currentLen += addedLen
     }
@@ -102,28 +150,69 @@ export const paginateBlocks = (
     pages.push({ start: currentStart + 1, end: blocks.length, items: current })
   }
 
-  const safePage = Math.min(Math.max(1, page), pages.length)
-  const chosen = pages[safePage - 1]!
+  const requestedPage = Math.max(1, page)
+  if (requestedPage > pages.length) {
+    return {
+      output: `[Page ${requestedPage} out of range — total pages: ${pages.length} for ${blocks.length} item(s) at --max-chars ${maxChars}. Use --page 1..${pages.length}.]`,
+      totalPages: pages.length,
+      currentPage: requestedPage,
+      shownStart: 0,
+      shownEnd: 0,
+      totalItems: blocks.length,
+      outOfRange: true
+    }
+  }
+
+  const chosen = pages[requestedPage - 1]!
   const body = chosen.items.join("\n\n")
+  const itemSpan =
+    chosen.part
+      ? `item ${chosen.start}/${blocks.length} (${chosen.part})`
+      : `items ${chosen.start}-${chosen.end} of ${blocks.length}`
   const footer =
     pages.length > 1
-      ? `\n\n---\n[Page ${safePage}/${pages.length} | items ${chosen.start}-${chosen.end} of ${blocks.length} | ${body.length} chars (~${estimateTokens(body)} tok)${safePage < pages.length ? ` | Next: --page ${safePage + 1} --max-chars ${maxChars}` : " | End"}]`
+      ? `\n\n---\n[Page ${requestedPage}/${pages.length} | ${itemSpan} | ${body.length} chars (~${estimateTokens(body)} tok)${requestedPage < pages.length ? ` | Next: --page ${requestedPage + 1} --max-chars ${maxChars}` : " | End"}]`
       : ""
 
   return {
     output: `${body}${footer}`,
     totalPages: pages.length,
-    currentPage: safePage,
+    currentPage: requestedPage,
     shownStart: chosen.start,
     shownEnd: chosen.end,
-    totalItems: blocks.length
+    totalItems: blocks.length,
+    outOfRange: false
   }
+}
+
+const formatCommentHeader = (c: {
+  readonly id: string
+  readonly author: string
+  readonly createdAt: string
+  readonly updatedAt: string
+}): string => {
+  const created = c.createdAt.slice(0, 10)
+  const updated = c.updatedAt.slice(0, 10)
+  const dateStr = updated && updated !== created ? `${created}, updated ${updated}` : created
+  return `**@${c.author}** (${dateStr}, id: \`${c.id}\`)`
+}
+
+const formatChecksBadge = (checks: NormalizedPullRequest["checks"]): string => {
+  if (!checks) return "checks:none"
+  if (checks.fetched === 0) {
+    return checks.total > 0
+      ? `checks:${checks.state ?? "NONE"}(${checks.total} jobs)`
+      : `checks:${checks.state ?? "NONE"}`
+  }
+  const cancelledPart = checks.cancelled > 0 ? `/⊘${checks.cancelled}` : ""
+  const truncPart = checks.truncated ? ` | ${checks.fetched}/${checks.total}` : ""
+  return `checks:${checks.state ?? "NONE"}(✓${checks.passed}/✗${checks.failed}${cancelledPart}/⏳${checks.pending}${truncPart})`
 }
 
 const formatCommentBody = (body: string, mode?: "none" | "latest" | "all"): string => {
   const trimmed = body.trim()
   if (mode === "latest" && trimmed.length > 1500) {
-    return `${trimmed.slice(0, 1500).trimEnd()}\n  [... comment clipped at 1500/${trimmed.length} chars; pass --comments all to view full]`
+    return `${trimmed.slice(0, 1500).trimEnd()}\n  [... comment clipped at 1500/${trimmed.length} chars; use \`bgh comments <ref>\` or --comments all]`
   }
   return trimmed
 }
@@ -204,11 +293,11 @@ const formatIssueCompact = (
     lines.push("", `### Comments (${issue.comments.length}/${issue.commentCount})`)
     for (const c of issue.comments) {
       lines.push(
-        `- **@${c.author}** (${c.createdAt.slice(0, 10)}): ${formatCommentBody(c.body, options.commentsMode)}`
+        `- ${formatCommentHeader(c)}: ${formatCommentBody(c.body, options.commentsMode)}`
       )
     }
   } else if (issue.commentCount > 0) {
-    lines.push("", `comments: ${issue.commentCount} (pass --comments latest|all to include)`)
+    lines.push("", `comments: ${issue.commentCount} (run \`bgh comments ${issue.number}\` or pass --comments latest|all)`)
   }
 
   return lines.join("\n")
@@ -228,9 +317,7 @@ const formatPRCompact = (
   const repoPrefix = formatRepo(pr.repo)
   const numTag = options.showRepoPrefix ? `PR ${repoPrefix}#${pr.number}` : `PR #${pr.number}`
   const unresolved = pr.reviewThreads.filter((t) => !t.isResolved)
-  const checksSummary = pr.checks
-    ? `checks:${pr.checks.state ?? "NONE"}(✓${pr.checks.passed}/✗${pr.checks.failed}/⏳${pr.checks.pending}${pr.checks.truncated ? ` | ${pr.checks.fetched}/${pr.checks.total} fetched` : ""})`
-    : "checks:none"
+  const checksSummary = formatChecksBadge(pr.checks)
   const metaParts: Array<string> = [
     pr.isDraft ? `${pr.state}:DRAFT` : pr.state,
     `${pr.headRefName}->${pr.baseRefName}`,
@@ -238,8 +325,8 @@ const formatPRCompact = (
     checksSummary
   ]
   if (pr.mergeable) metaParts.push(`merge:${pr.mergeable}${pr.mergeStateStatus ? `/${pr.mergeStateStatus}` : ""}`)
-  if (pr.reviewDecision) metaParts.push(`review:${pr.reviewDecision}`)
-  if (unresolved.length > 0) metaParts.push(`unresolved-threads:${unresolved.length}`)
+  metaParts.push(`reviews:${pr.reviewCount}${pr.reviewDecision ? `(${pr.reviewDecision})` : ""}`)
+  if (pr.unresolvedThreadCount > 0) metaParts.push(`unresolved-threads:${pr.unresolvedThreadCount}`)
   if (pr.commentCount > 0) metaParts.push(`comments:${pr.commentCount}`)
 
   if (detail === "index") {
@@ -262,8 +349,11 @@ const formatPRCompact = (
   const lines = [
     `## ${numTag} [${pr.state}${pr.isDraft ? " DRAFT" : ""}] ${pr.title}`,
     `url: ${pr.url} | author: @${pr.author} | branch: ${pr.headRefName} -> ${pr.baseRefName} | diff: +${pr.additions}/-${pr.deletions} across ${pr.changedFiles} files`,
-    `status: mergeable=${pr.mergeable ?? "?"} (${pr.mergeStateStatus ?? "?"}) | review=${pr.reviewDecision ?? "NONE"} | ${checksSummary}`
+    `status: mergeable=${pr.mergeable ?? "?"} (${pr.mergeStateStatus ?? "?"}) | reviews=${pr.reviewCount} (decision=${pr.reviewDecision ?? "NONE"}, pending_requests=${pr.reviewRequests.length}) | threads=${pr.unresolvedThreadCount} unresolved/${pr.totalThreadCount} total | ${checksSummary}`
   ]
+  if (pr.reviewRequests.length > 0) {
+    lines.push(`requested_reviewers: ${pr.reviewRequests.join(", ")}`)
+  }
   if (pr.labels.length > 0) lines.push(`labels: ${pr.labels.join(", ")}`)
   if (pr.closingIssues.length > 0) {
     lines.push(
@@ -308,13 +398,13 @@ const formatPRCompact = (
     lines.push("", `### Discussion Comments (${pr.comments.length}/${pr.commentCount})`)
     for (const c of pr.comments) {
       lines.push(
-        `- **@${c.author}** (${c.createdAt.slice(0, 10)}): ${formatCommentBody(c.body, options.commentsMode)}`
+        `- ${formatCommentHeader(c)}: ${formatCommentBody(c.body, options.commentsMode)}`
       )
     }
   } else if (pr.commentCount > 0) {
     lines.push(
       "",
-      `comments: ${pr.commentCount} (pass --comments latest|all to fetch; use --max-chars 8000 for budget paging)`
+      `comments: ${pr.commentCount} (run \`bgh comments ${pr.number}\` for index/slicing, or pass --comments latest|all)`
     )
   }
 
@@ -326,8 +416,8 @@ export const renderBatchItems = (
   options: RenderOptions
 ): string => {
   if (options.format === "json") {
-    const payload = options.showStats && options.stats ? { items, _stats: options.stats } : items
-    return JSON.stringify(payload, null, 2)
+    // Stable JSON stdout schema: telemetry ALWAYS goes to stderr when --stats is passed!
+    return JSON.stringify(items, null, 2)
   }
   if (options.format === "jsonl") {
     return items.map((it) => JSON.stringify(it)).join("\n")
@@ -438,8 +528,7 @@ export const renderWayfinderMap = (
         outOfScope: tree.parsedBody.outOfScope
       },
       counts: tree.counts,
-      tickets: filteredTickets,
-      ...(options.showStats && options.stats ? { _stats: options.stats } : {})
+      tickets: filteredTickets
     }
     return JSON.stringify(payload, null, 2)
   }
@@ -525,8 +614,7 @@ export const renderFrontier = (
           preview: extractPreview(t.issue.body, 260),
           ...(options.detail === "full" ? { body: t.issue.body } : {})
         })),
-        ...(options.claimed ? { claimed: options.claimed } : {}),
-        ...(options.showStats && options.stats ? { _stats: options.stats } : {})
+        ...(options.claimed ? { claimed: options.claimed } : {})
       },
       null,
       2
@@ -600,8 +688,7 @@ export const renderMapGraph = (
           type: t.ticketType
         })),
         edges,
-        cycles,
-        ...(showStats && stats ? { _stats: stats } : {})
+        cycles
       },
       null,
       2
@@ -647,16 +734,10 @@ export const renderMapGraph = (
 
 export const renderAuditReport = (
   report: MapAuditReport,
-  format: OutputFormat,
-  stats?: TelemetrySnapshot,
-  showStats?: boolean
+  format: OutputFormat
 ): string => {
   if (format === "json") {
-    return JSON.stringify(
-      showStats && stats ? { ...report, _stats: stats } : report,
-      null,
-      2
-    )
+    return JSON.stringify(report, null, 2)
   }
   if (format === "jsonl") {
     return report.findings.map((f) => JSON.stringify(f)).join("\n")
@@ -746,4 +827,4 @@ export const renderChartResult = (res: ChartResult, format: OutputFormat): strin
 }
 
 export const renderStatsLine = (stats: TelemetrySnapshot, outputChars: number): string =>
-  `[better-gh] api_calls=${stats.apiCalls} cache_hits=${stats.cacheHits} duration=${stats.durationMs}ms gql_cost=${stats.rateLimitCost} rl_remaining=${stats.rateLimitRemaining ?? "?"} out_chars=${outputChars} (~${estimateTokens("x".repeat(outputChars))} est_tokens)`
+  `[bgh] api_calls=${stats.apiCalls} cache_hits=${stats.cacheHits} duration=${stats.durationMs}ms gql_cost=${stats.rateLimitCost} rl_remaining=${stats.rateLimitRemaining ?? "?"} out_chars=${outputChars} (~${estimateTokens("x".repeat(outputChars))} est_tokens)`

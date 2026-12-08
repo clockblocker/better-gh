@@ -78,6 +78,11 @@ export interface CheckItem {
   readonly conclusion: string | null
   readonly url: string | null
   readonly jobId?: number | null
+  readonly workflow?: string | null
+  readonly event?: string | null
+  readonly runNumber?: number | null
+  readonly startedAt?: string | null
+  readonly completedAt?: string | null
 }
 
 export interface ChecksRollup {
@@ -87,8 +92,13 @@ export interface ChecksRollup {
   readonly truncated: boolean
   readonly passed: number
   readonly failed: number
+  readonly cancelled: number
+  readonly inProgress: number
+  readonly queued: number
   readonly pending: number
   readonly skipped: number
+  readonly uniqueJobs: number
+  readonly events: ReadonlyArray<string>
   readonly checks: ReadonlyArray<CheckItem>
 }
 
@@ -97,15 +107,38 @@ export interface PRFileItem {
   readonly additions: number
   readonly deletions: number
   readonly changeType: string
+  readonly patch?: string | null
 }
 
 export interface PRCommitItem {
   readonly oid: string
   readonly abbreviatedOid: string
+  readonly subject: string
   readonly messageHeadline: string
+  readonly body: string
   readonly authoredDate: string
+  readonly committedDate: string
   readonly author: string
   readonly checksState: string | null
+}
+
+export interface JobStepItem {
+  readonly number: number
+  readonly name: string
+  readonly status: string
+  readonly conclusion: string | null
+}
+
+export interface JobDetail {
+  readonly id: number
+  readonly runId: number | null
+  readonly name: string
+  readonly status: string
+  readonly conclusion: string | null
+  readonly startedAt: string | null
+  readonly completedAt: string | null
+  readonly url: string | null
+  readonly steps: ReadonlyArray<JobStepItem>
 }
 
 export interface NormalizedPullRequest {
@@ -128,6 +161,10 @@ export interface NormalizedPullRequest {
   readonly mergeable: string | null
   readonly mergeStateStatus: string | null
   readonly reviewDecision: string | null
+  readonly reviewCount: number
+  readonly reviewRequests: ReadonlyArray<string>
+  readonly totalThreadCount: number
+  readonly unresolvedThreadCount: number
   readonly additions: number
   readonly deletions: number
   readonly changedFiles: number
