@@ -780,9 +780,15 @@ export const renderUnclaimResult = (res: UnclaimResult, format: OutputFormat): s
 export const renderBatchResolveResult = (res: BatchResolveResult, format: OutputFormat): string => {
   if (format === "json" || format === "jsonl") return JSON.stringify(res, null, 2)
   const prefix = res.dryRun ? "[DRY-RUN] " : ""
+  const extraParts: Array<string> = []
+  if (res.removedFogCount > 0) extraParts.push(`fog bullets cleared: ${res.removedFogCount}`)
+  if (res.appendedOutOfScopeCount > 0) {
+    extraParts.push(`out-of-scope notes added: ${res.appendedOutOfScopeCount}`)
+  }
+  const extraSuffix = extraParts.length > 0 ? ` | ${extraParts.join(" | ")}` : ""
   const lines = [
     `${prefix}Batch resolved ${res.ticketsResolved.length} ticket(s) against Map #${res.mapNumber} ("${res.mapTitle}")`,
-    `map updated: ${res.mapUpdated ? "yes (single atomic edit)" : "no"}${res.removedFogCount > 0 ? ` | fog bullets cleared: ${res.removedFogCount}` : ""}`,
+    `map updated: ${res.mapUpdated ? "yes (single atomic edit)" : "no"}${extraSuffix}`,
     ""
   ]
   for (const t of res.ticketsResolved) {
@@ -802,6 +808,9 @@ export const renderResolveResult = (res: ResolveResult, format: OutputFormat): s
     `- issue closed: ${res.closedNow ? "yes" : "already closed"}`,
     `- map #${res.mapNumber ?? "none"} updated: ${res.mapUpdated ? `yes (${res.targetSection})` : "no"}`
   ]
+  if (res.appendedOutOfScopeCount > 0) {
+    lines.push(`- out-of-scope notes added: ${res.appendedOutOfScopeCount}`)
+  }
   if (res.removedFogCount > 0) {
     lines.push(`- graduated fog bullets removed: ${res.removedFogCount}`)
   }

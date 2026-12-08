@@ -1,6 +1,6 @@
 # `bgh` (`better-gh`)
 
-An **Effect v4 + Bun** agent-first GitHub CLI (`v0.3.0`) designed to make agentic workflows—especially **Matt Pocock's `/wayfinder` skill**, mega-PR inspection, and full PR shipping loops—provably faster, drastically cheaper on LLM context tokens, and immune to `gh` CLI failure modes.
+An **Effect v4 + Bun** agent-first GitHub CLI (`v0.3.1`) designed to make agentic workflows—especially **Matt Pocock's `/wayfinder` skill**, mega-PR inspection, and full PR shipping loops—provably faster, drastically cheaper on LLM context tokens, and immune to `gh` CLI failure modes.
 
 ## Why `bgh`?
 
@@ -81,6 +81,9 @@ bgh pr create --title "..." --base main --head feat/x --body-file desc.md --draf
 bgh pr edit 274 --body-file desc.md --ready --add-label perf
 bgh pr review 274 --event approve --body "LGTM"
 
+# Search issues/PRs with --type, --state, --label filters & auto-pagination
+bgh search "moqx" -R clockblocker/reflect-cpp --type issue --state open
+
 # Cache status & Wayfinder docs/agents/issue-tracker.md generator
 bgh cache stats
 bgh guide --wayfinder-doc
@@ -98,7 +101,7 @@ bgh guide --wayfinder-doc
 
 ```bash
 bun run typecheck   # TypeScript 7 strict check
-bun test            # 36 hermetic unit, integration (mock HttpClient + :memory: SQLite), and CLI E2E tests (196 assertions)
+bun test            # 39 hermetic unit, integration (mock HttpClient + :memory: SQLite), and CLI E2E tests (219 assertions)
 bun run build       # Compile standalone native binary to dist/bgh
 bun run bench       # Live benchmark against gh CLI
 ```

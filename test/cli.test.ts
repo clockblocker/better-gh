@@ -2,11 +2,13 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { buildSearchQuery } from "../src/cli/commands/search.ts"
 
 let server: ReturnType<typeof Bun.serve>
 let mockGraphqlUrl: string
 let mockRestUrl: string
 let tmpCacheDir: string
+let lastSearchQuery = ""
 
 beforeAll(() => {
   tmpCacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "bgh-cli-cache-"))
@@ -15,13 +17,42 @@ beforeAll(() => {
     async fetch(req) {
       const url = new URL(req.url)
       if (url.pathname === "/graphql") {
-        const body = (await req.json()) as { query?: string }
+        const body = (await req.json()) as { query?: string; variables?: Record<string, any> }
         const query = String(body?.query ?? "")
-        if (query.includes("viewer {")) {
+        if (/\bviewer\s*\{/.test(query)) {
           return Response.json({
             data: {
               viewer: { id: "U_ME", login: "clockblocker" },
               rateLimit: { remaining: 5000, cost: 1, resetAt: "2026-12-08T00:00:00Z" }
+            }
+          })
+        }
+        if (query.includes("search(query: $q")) {
+          lastSearchQuery = String(body?.variables?.q ?? "")
+          return Response.json({
+            data: {
+              search: {
+                issueCount: 1,
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [
+                  {
+                    __typename: "Issue",
+                    id: "I_900",
+                    number: 900,
+                    title: "Investigate moqx parser speedup",
+                    state: "OPEN",
+                    url: "https://github.com/clockblocker/reflect-cpp/issues/900",
+                    createdAt: "2026-12-01T00:00:00Z",
+                    updatedAt: "2026-12-07T00:00:00Z",
+                    author: { login: "clockblocker" },
+                    repository: { owner: { login: "clockblocker" }, name: "reflect-cpp" },
+                    labels: { nodes: [{ name: "perf" }] },
+                    assignees: { nodes: [] },
+                    comments: { totalCount: 2 }
+                  }
+                ]
+              },
+              rateLimit: { remaining: 4997, cost: 1, resetAt: "2026-12-08T00:00:00Z" }
             }
           })
         }
@@ -139,12 +170,12 @@ const runCli = async (args: ReadonlyArray<string>) => {
   return { stdout, stderr, exitCode }
 }
 
-describe("CLI end-to-end (bgh v0.3.0)", () => {
+describe("CLI end-to-end (bgh v0.3.1)", () => {
   test("uses bgh as default CLI name and prints version, guide, and wayfinder snippet", async () => {
     const ver = await runCli(["--version"])
     expect(ver.exitCode).toBe(0)
     expect(ver.stdout).toContain("bgh")
-    expect(ver.stdout).toContain("0.3.0")
+    expect(ver.stdout).toContain("0.3.1")
 
     const guide = await runCli(["guide"])
     expect(guide.exitCode).toBe(0)
@@ -315,5 +346,62 @@ describe("CLI end-to-end (bgh v0.3.0)", () => {
     const stats = await runCli(["cache", "stats"])
     expect(stats.exitCode).toBe(0)
     expect(stats.stdout).toContain("# Cache Status")
+  })
+
+  test("bgh map resolve-batch --help documents inline field types including appendOutOfScope", async () => {
+    const help = await runCli(["map", "resolve-batch", "--help"])
+    expect(help.exitCode).toBe(0)
+    expect(help.stdout).toContain("ticket: number")
+    expect(help.stdout).toContain("outOfScope?: boolean")
+    expect(help.stdout).toContain("appendOutOfScope?: string[]")
+  })
+
+  test("bgh search supports --type, --state, and --label without duplicating existing qualifiers", async () => {
+    expect(
+      buildSearchQuery("moqx", {
+        repo: { owner: "clockblocker", name: "reflect-cpp" },
+        type: "issue",
+        state: "open",
+        labels: ["perf", "needs triage"]
+      })
+    ).toBe('repo:clockblocker/reflect-cpp is:issue is:open label:perf label:"needs triage" moqx')
+
+    expect(
+      buildSearchQuery("is:pr is:merged foo", {
+        repo: { owner: "clockblocker", name: "reflect-cpp" },
+        type: "issue",
+        state: "open"
+      })
+    ).toBe("repo:clockblocker/reflect-cpp is:pr is:merged foo")
+
+    const res = await runCli([
+      "search",
+      "moqx",
+      "-R",
+      "clockblocker/reflect-cpp",
+      "--type",
+      "issue",
+      "--state",
+      "open",
+      "--label",
+      "perf"
+    ])
+    expect(res.exitCode).toBe(0)
+    expect(lastSearchQuery).toBe("repo:clockblocker/reflect-cpp is:issue is:open label:perf moqx")
+    expect(res.stdout).toContain("#900")
+    expect(res.stdout).toContain("Investigate moqx parser speedup")
+
+    // Positional query may also be omitted when filters are supplied
+    const filterOnly = await runCli([
+      "search",
+      "-R",
+      "clockblocker/reflect-cpp",
+      "--type",
+      "pr",
+      "--state",
+      "merged"
+    ])
+    expect(filterOnly.exitCode).toBe(0)
+    expect(lastSearchQuery).toBe("repo:clockblocker/reflect-cpp is:pr is:merged")
   })
 })

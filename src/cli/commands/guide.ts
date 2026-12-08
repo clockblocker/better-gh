@@ -34,12 +34,14 @@ TTY output divergence, mid-body truncation, 20k-line diff 406s, 50-check caps, a
 
 5. **Safe Wayfinder & Issue mutations (fork/external safety fires on BOTH \`--dry-run\` and live!):**
    - \`bgh map claim 276\` / \`bgh map unclaim 276\`
-   - \`bgh map resolve 276 --gist "..." --answer-file ans.md\` (or \`bgh map resolve-batch 275 --from wave.json\`)
+   - \`bgh map resolve 276 --gist "..." --answer-file ans.md\` (add \`--append-out-of-scope "..."\` for deferred sub-items)
+   - \`bgh map resolve-batch 275 --from wave.json\` (\`[{ ticket: number, gist: string, answer?: string, outOfScope?: boolean, appendOutOfScope?: string[], clearFog?: string[] }]\`)
    - \`bgh map chart --from plan.json\` (dry-run preview), then \`--apply\`
    - \`bgh issue edit 36 --remove-label needs-triage --add-label ready-for-agent\`
    - \`bgh issue comment 209 --marker "<!-- queue-sync -->" --upsert --body-file sync.md\`
 
-6. **Instant local re-slicing with SQLite read cache:**
+6. **Search & instant local re-slicing with SQLite read cache:**
+   \`bgh search "moqx" -R owner/repo --type issue --state open --label perf\`
    Pass \`--cache 5m\` (~12ms, 0 API calls); inspect with \`bgh cache stats\`, clear with \`bgh cache clear\`.
    \`--stats\` ALWAYS writes to \`stderr\`, keeping \`--format json\` stdout schema stable.
 `

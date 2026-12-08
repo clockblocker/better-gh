@@ -120,7 +120,7 @@ const isBetterGhError = (u: unknown): u is BetterGhError =>
   BETTER_GH_TAGS.has((u as any)._tag)
 
 const program = Command.run(rootCommand, {
-  version: "0.3.0"
+  version: "0.3.1"
 }).pipe(
   Effect.provide(AppLayer),
   Effect.catchCause((cause) => {

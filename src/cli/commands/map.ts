@@ -365,6 +365,12 @@ const mapResolveCommand = Command.make(
       Flag.withDefault(false),
       Flag.withDescription("Close as NOT_PLANNED and index under 'Out of scope' instead of 'Decisions so far'.")
     ),
+    appendOutOfScope: Flag.String("append-out-of-scope").pipe(
+      Flag.atLeast(0),
+      Flag.withDescription(
+        "Repeatable note to append as a bullet under '## Out of scope' while still indexing this ticket in '## Decisions so far'."
+      )
+    ),
     clearFog: Flag.String("clear-fog").pipe(
       Flag.optional,
       Flag.withDescription("Comma-separated substrings of graduated bullets to remove from 'Not yet specified'.")
@@ -402,6 +408,7 @@ const mapResolveCommand = Command.make(
         answer,
         gist: config.gist,
         outOfScope: config.outOfScope,
+        appendOutOfScope: config.appendOutOfScope.length > 0 ? config.appendOutOfScope : undefined,
         clearFog: clearFog.length > 0 ? clearFog : undefined,
         noMapUpdate: config.noMapUpdate,
         dryRun: config.dryRun,
@@ -423,7 +430,7 @@ const mapResolveBatchCommand = Command.make(
     ),
     from: Flag.String("from").pipe(
       Flag.withDescription(
-        "JSON file (or '-' for stdin) containing [{ ticket, gist, answer?, outOfScope?, clearFog? }]."
+        "JSON file (or '-' for stdin): [{ ticket: number, gist: string, answer?: string, outOfScope?: boolean, appendOutOfScope?: string[], clearFog?: string[] }]."
       )
     ),
     dryRun: Flag.Boolean("dry-run").pipe(
@@ -457,7 +464,7 @@ const mapResolveBatchCommand = Command.make(
           new WayfinderConflictError({
             code: "INVALID_PLAN",
             message: `Batch resolve input is not valid JSON: ${String(err)}`,
-            hint: "Expected JSON array: [{ ticket: 276, gist: '...', answer?: '...', outOfScope?: false, clearFog?: [] }]."
+            hint: "Expected JSON array: [{ ticket: number, gist: string, answer?: string, outOfScope?: boolean, appendOutOfScope?: string[], clearFog?: string[] }]."
           })
       })
 
@@ -467,7 +474,7 @@ const mapResolveBatchCommand = Command.make(
             new WayfinderConflictError({
               code: "INVALID_PLAN",
               message: `Batch resolve JSON failed schema validation: ${String(err)}`,
-              hint: "Expected JSON array of { ticket: number, gist: string, answer?: string, outOfScope?: boolean, clearFog?: string[] }."
+              hint: "Expected JSON array: [{ ticket: number, gist: string, answer?: string, outOfScope?: boolean, appendOutOfScope?: string[], clearFog?: string[] }]."
             })
         )
       )

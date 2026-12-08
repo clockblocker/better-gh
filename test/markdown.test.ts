@@ -125,4 +125,56 @@ describe("markdown domain", () => {
     expect(second.alreadyPresent).toBe(true)
     expect(parseMapBody(second.body).decisionsSoFar).toHaveLength(1)
   })
+
+  test("patchMapBodyForResolution supports appendOutOfScope alongside Decisions so far idempotently", async () => {
+    const mapBody = [
+      "## Destination",
+      "",
+      "Ship clean PRs.",
+      "",
+      "## Decisions so far",
+      "",
+      "<!-- one line per closed ticket -->",
+      "",
+      "## Out of scope",
+      "",
+      "<!-- work consciously ruled beyond the destination -->"
+    ].join("\n")
+
+    const first = await Effect.runPromise(
+      patchMapBodyForResolution(mapBody, {
+        ticketNumber: 284,
+        ticketTitle: "Parser duration cleanup",
+        ticketUrl: "https://github.com/clockblocker/reflect-cpp/issues/284",
+        gist: "Shipped PR #299 for core support.",
+        appendOutOfScope: [
+          "Legacy C++17 ABI shim (deferred from #284)",
+          "- Custom chrono clocks (deferred)"
+        ]
+      })
+    )
+
+    expect(first.targetSection).toBe("Decisions so far")
+    expect(first.appendedOutOfScopeCount).toBe(2)
+    expect(first.body).toContain(
+      "- [Parser duration cleanup](https://github.com/clockblocker/reflect-cpp/issues/284): Shipped PR #299 for core support."
+    )
+    expect(first.body).toContain("- Legacy C++17 ABI shim (deferred from #284)")
+    expect(first.body).toContain("- Custom chrono clocks (deferred)")
+    expect(first.body).not.toContain("- - Custom chrono clocks")
+
+    // Re-running with same notes is idempotent (0 duplicates)
+    const second = await Effect.runPromise(
+      patchMapBodyForResolution(first.body, {
+        ticketNumber: 284,
+        ticketTitle: "Parser duration cleanup",
+        ticketUrl: "https://github.com/clockblocker/reflect-cpp/issues/284",
+        gist: "Shipped PR #299 for core support.",
+        appendOutOfScope: ["Legacy C++17 ABI shim (deferred from #284)"]
+      })
+    )
+    expect(second.alreadyPresent).toBe(true)
+    expect(second.appendedOutOfScopeCount).toBe(0)
+    expect(second.body.match(/Legacy C\+\+17 ABI shim/g)?.length).toBe(1)
+  })
 })

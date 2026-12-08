@@ -756,7 +756,12 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
           { owner: "clockblocker", name: "reflect-cpp" },
           275,
           [
-            { ticket: 276, gist: "Gate RFL_ALWAYS_INLINE", answer: "Benchmarked" },
+            {
+              ticket: 276,
+              gist: "Gate RFL_ALWAYS_INLINE",
+              answer: "Benchmarked",
+              appendOutOfScope: ["MSVC /Ob3 tuning deferred to Wave 3"]
+            },
             { ticket: 286, gist: "Deferred to Wave 3", outOfScope: true }
           ]
         )
@@ -770,7 +775,9 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
     expect(mapUpdates).toHaveLength(1) // ONE single atomic map edit!
     expect(mapUpdates[0]).toContain("Gate RFL_ALWAYS_INLINE")
     expect(mapUpdates[0]).toContain("Deferred to Wave 3")
+    expect(mapUpdates[0]).toContain("- MSVC /Ob3 tuning deferred to Wave 3")
     expect(res.mapUpdated).toBe(true)
+    expect(res.appendedOutOfScopeCount).toBe(1)
     expect(res.ticketsResolved).toHaveLength(2)
   })
 

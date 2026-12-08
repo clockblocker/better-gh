@@ -47,6 +47,7 @@ export interface ResolveResult {
   readonly mapUpdated: boolean
   readonly targetSection: "Decisions so far" | "Out of scope" | null
   readonly removedFogCount: number
+  readonly appendedOutOfScopeCount: number
   readonly dryRun: boolean
   readonly mapBodyPreview?: string
 }
@@ -80,6 +81,7 @@ export const BatchResolveEntrySchema = Schema.Struct({
   gist: Schema.String,
   answer: Schema.optional(Schema.String),
   outOfScope: Schema.optional(Schema.Boolean),
+  appendOutOfScope: Schema.optional(Schema.Array(Schema.String)),
   clearFog: Schema.optional(Schema.Array(Schema.String))
 })
 
@@ -100,6 +102,7 @@ export interface BatchResolveResult {
   }>
   readonly mapUpdated: boolean
   readonly removedFogCount: number
+  readonly appendedOutOfScopeCount: number
 }
 
 export interface WayfinderServiceShape {
@@ -163,6 +166,7 @@ export interface WayfinderServiceShape {
       readonly answer?: string
       readonly gist: string
       readonly outOfScope?: boolean
+      readonly appendOutOfScope?: ReadonlyArray<string>
       readonly clearFog?: ReadonlyArray<string>
       readonly noMapUpdate?: boolean
       readonly dryRun?: boolean
@@ -441,6 +445,7 @@ export const WayfinderServiceLive: Layer.Layer<
               readonly body: string
               readonly alreadyPresent: boolean
               readonly removedFogCount: number
+              readonly appendedOutOfScopeCount: number
               readonly targetSection: "Decisions so far" | "Out of scope"
             }
           | undefined
@@ -452,9 +457,17 @@ export const WayfinderServiceLive: Layer.Layer<
             ticketUrl: ticketItem.url,
             gist: options.gist,
             outOfScope: options.outOfScope,
+            appendOutOfScope: options.appendOutOfScope,
             clearFogPatterns: options.clearFog
           })
         }
+
+        const mapHasChanges = Boolean(
+          mapPatch &&
+            (!mapPatch.alreadyPresent ||
+              mapPatch.removedFogCount > 0 ||
+              mapPatch.appendedOutOfScopeCount > 0)
+        )
 
         if (options.dryRun) {
           return {
@@ -464,9 +477,10 @@ export const WayfinderServiceLive: Layer.Layer<
             mapNumber: resolvedMapNumber,
             commented: Boolean(options.answer && options.answer.trim().length > 0),
             closedNow: ticketItem.state !== "CLOSED",
-            mapUpdated: Boolean(mapPatch && !mapPatch.alreadyPresent),
+            mapUpdated: mapHasChanges,
             targetSection: mapPatch?.targetSection ?? null,
             removedFogCount: mapPatch?.removedFogCount ?? 0,
+            appendedOutOfScopeCount: mapPatch?.appendedOutOfScopeCount ?? 0,
             dryRun: true,
             mapBodyPreview: mapPatch?.body
           }
@@ -482,7 +496,7 @@ export const WayfinderServiceLive: Layer.Layer<
         )
 
         let mapUpdated = false
-        if (mapIssue && mapPatch && (!mapPatch.alreadyPresent || mapPatch.removedFogCount > 0)) {
+        if (mapIssue && mapPatch && mapHasChanges) {
           yield* gh.updateIssue(repo, mapIssue.id, { body: mapPatch.body })
           mapUpdated = true
         }
@@ -497,6 +511,7 @@ export const WayfinderServiceLive: Layer.Layer<
           mapUpdated,
           targetSection: mapPatch?.targetSection ?? null,
           removedFogCount: mapPatch?.removedFogCount ?? 0,
+          appendedOutOfScopeCount: mapPatch?.appendedOutOfScopeCount ?? 0,
           dryRun: false
         }
       })
@@ -546,6 +561,7 @@ export const WayfinderServiceLive: Layer.Layer<
         // Compute the cumulative atomic map body patch first (so dry-run and apply match 100%!)
         let nextMapBody = mapIssue.body
         let totalRemovedFog = 0
+        let totalAppendedOutOfScope = 0
         const patchMeta = new Map<
           number,
           { readonly alreadyInMap: boolean; readonly targetSection: "Decisions so far" | "Out of scope" }
@@ -559,10 +575,12 @@ export const WayfinderServiceLive: Layer.Layer<
             ticketUrl: ticket.url,
             gist: e.gist,
             outOfScope: e.outOfScope,
+            appendOutOfScope: e.appendOutOfScope,
             clearFogPatterns: e.clearFog
           })
           nextMapBody = patched.body
           totalRemovedFog += patched.removedFogCount
+          totalAppendedOutOfScope += patched.appendedOutOfScopeCount
           patchMeta.set(e.ticket, {
             alreadyInMap: patched.alreadyPresent,
             targetSection: patched.targetSection
@@ -589,7 +607,8 @@ export const WayfinderServiceLive: Layer.Layer<
               }
             }),
             mapUpdated: mapWillChange,
-            removedFogCount: totalRemovedFog
+            removedFogCount: totalRemovedFog,
+            appendedOutOfScopeCount: totalAppendedOutOfScope
           }
         }
 
@@ -630,7 +649,8 @@ export const WayfinderServiceLive: Layer.Layer<
           dryRun: false,
           ticketsResolved: closeResults,
           mapUpdated: mapWillChange,
-          removedFogCount: totalRemovedFog
+          removedFogCount: totalRemovedFog,
+          appendedOutOfScopeCount: totalAppendedOutOfScope
         }
       })
 

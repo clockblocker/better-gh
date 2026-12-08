@@ -258,6 +258,7 @@ export interface PatchMapResolutionInput {
   readonly ticketUrl: string
   readonly gist: string
   readonly outOfScope?: boolean
+  readonly appendOutOfScope?: ReadonlyArray<string>
   readonly clearFogPatterns?: ReadonlyArray<string>
 }
 
@@ -265,12 +266,39 @@ export interface PatchMapResolutionResult {
   readonly body: string
   readonly alreadyPresent: boolean
   readonly removedFogCount: number
+  readonly appendedOutOfScopeCount: number
   readonly targetSection: "Decisions so far" | "Out of scope"
+}
+
+const appendLineToSection = (
+  lines: ReadonlyArray<string>,
+  sectionTitle: string,
+  entryLine: string
+): Array<string> => {
+  const currentBody = lines.join("\n")
+  const sec = findSection(currentBody, sectionTitle)
+  if (!sec) {
+    // Append the section cleanly at the bottom if the map omitted it
+    const suffix = currentBody.endsWith("\n") ? "" : "\n"
+    return `${currentBody}${suffix}\n## ${sectionTitle}\n\n${entryLine}\n`.split("\n")
+  }
+  // Insert just before the next heading (trimming trailing blank lines inside the section)
+  let insertAt = sec.endLine
+  while (insertAt > sec.startLine + 1 && lines[insertAt - 1]!.trim() === "") {
+    insertAt--
+  }
+  const prevLine = lines[insertAt - 1] ?? ""
+  const needsLeadingBlank =
+    prevLine.startsWith("##") || prevLine.trim().endsWith("-->")
+  const next = [...lines]
+  next.splice(insertAt, 0, ...(needsLeadingBlank ? ["", entryLine] : [entryLine]))
+  return next
 }
 
 /**
  * Safely and idempotently appends a context pointer to a Wayfinder map's
- * `## Decisions so far` (or `## Out of scope`) section and optionally clears
+ * `## Decisions so far` (or `## Out of scope`) section, optionally appends
+ * additional deferred bullets to `## Out of scope`, and optionally clears
  * graduated bullets from `## Not yet specified`.
  */
 export const patchMapBodyForResolution = (
@@ -291,22 +319,23 @@ export const patchMapBodyForResolution = (
     let lines = normalized.split("\n")
 
     if (!alreadyPresent) {
-      const sec = findSection(normalized, targetSection)
-      if (!sec) {
-        // Append the section cleanly at the bottom if the map omitted it
-        const suffix = normalized.endsWith("\n") ? "" : "\n"
-        lines = `${normalized}${suffix}\n## ${targetSection}\n\n${entryLine}\n`.split("\n")
-      } else {
-        // Insert just before the next heading (trimming trailing blank lines inside the section)
-        let insertAt = sec.endLine
-        while (insertAt > sec.startLine + 1 && lines[insertAt - 1]!.trim() === "") {
-          insertAt--
-        }
-        const prevLine = lines[insertAt - 1] ?? ""
-        const needsLeadingBlank =
-          prevLine.startsWith("##") || prevLine.trim().endsWith("-->")
-        const toInsert = needsLeadingBlank ? ["", entryLine] : [entryLine]
-        lines.splice(insertAt, 0, ...toInsert)
+      lines = appendLineToSection(lines, targetSection, entryLine)
+    }
+
+    let appendedOutOfScopeCount = 0
+    if (input.appendOutOfScope && input.appendOutOfScope.length > 0) {
+      const oosSec = findSection(lines.join("\n"), "Out of scope")
+      const existingOutOfScopeBullets = new Set(
+        (oosSec ? parseBulletList(oosSec.content) : []).map((b) => b.trim().toLowerCase())
+      )
+      for (const rawNote of input.appendOutOfScope) {
+        const cleaned = rawNote.trim().replace(/^[-*]\s+/, "").trim()
+        if (!cleaned) continue
+        const key = cleaned.toLowerCase()
+        if (existingOutOfScopeBullets.has(key)) continue
+        lines = appendLineToSection(lines, "Out of scope", `- ${cleaned}`)
+        existingOutOfScopeBullets.add(key)
+        appendedOutOfScopeCount++
       }
     }
 
@@ -339,6 +368,7 @@ export const patchMapBodyForResolution = (
       body: lines.join("\n"),
       alreadyPresent,
       removedFogCount,
+      appendedOutOfScopeCount,
       targetSection
     }
   })

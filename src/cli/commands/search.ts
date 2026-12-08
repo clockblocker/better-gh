@@ -1,16 +1,82 @@
 import { Effect, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
-import { formatRepo } from "../../domain/ref.ts"
+import { formatRepo, type RepoId } from "../../domain/ref.ts"
+import { RefParseError } from "../../errors.ts"
 import { renderBatchItems, type DetailLevel } from "../../format/render.ts"
 import { GitHubClient } from "../../services/GitHubClient.ts"
 import { RepoResolver } from "../../services/RepoResolver.ts"
-import { detailFlag, emitOutput, readSharedConfig } from "../shared.ts"
+import { detailFlag, emitOutput, parseCommaList, readSharedConfig } from "../shared.ts"
+
+export interface SearchQueryOptions {
+  readonly repo?: RepoId
+  readonly allRepos?: boolean
+  readonly type?: "all" | "issue" | "pr"
+  readonly state?: "all" | "open" | "closed" | "merged"
+  readonly labels?: ReadonlyArray<string>
+}
+
+export const buildSearchQuery = (rawQuery: string, options: SearchQueryOptions): string => {
+  const trimmed = rawQuery.trim()
+  const qualifiers: Array<string> = []
+
+  const hasRepoQualifier = /\brepo:\S+/i.test(trimmed) || /\borg:\S+/i.test(trimmed)
+  if (!options.allRepos && !hasRepoQualifier && options.repo) {
+    qualifiers.push(`repo:${formatRepo(options.repo)}`)
+  }
+
+  const hasTypeQualifier = /\b(?:is|type):(?:issue|pr)\b/i.test(trimmed)
+  if (options.type && options.type !== "all" && !hasTypeQualifier) {
+    qualifiers.push(`is:${options.type}`)
+  }
+
+  const hasStateQualifier = /\bis:(?:open|closed|merged)\b/i.test(trimmed)
+  if (options.state && options.state !== "all" && !hasStateQualifier) {
+    qualifiers.push(`is:${options.state}`)
+  }
+
+  if (options.labels && options.labels.length > 0) {
+    const lowerQuery = trimmed.toLowerCase()
+    for (const rawLabel of options.labels) {
+      const lbl = rawLabel.trim()
+      if (!lbl) continue
+      const escaped = lbl.replace(/"/g, '\\"')
+      const token = /[\s"]/.test(lbl) ? `label:"${escaped}"` : `label:${escaped}`
+      if (
+        !lowerQuery.includes(`label:${lbl.toLowerCase()}`) &&
+        !lowerQuery.includes(`label:"${lbl.toLowerCase()}"`)
+      ) {
+        qualifiers.push(token)
+      }
+    }
+  }
+
+  if (trimmed.length > 0) {
+    qualifiers.push(trimmed)
+  }
+
+  return qualifiers.join(" ")
+}
 
 export const searchCommand = Command.make(
   "search",
   {
     query: Argument.String("query").pipe(
-      Argument.withDescription("GitHub search query (e.g. 'is:open label:wayfinder:prototype').")
+      Argument.optional,
+      Argument.withDescription("GitHub search query (e.g. 'moqx' or 'is:open label:wayfinder:prototype').")
+    ),
+    type: Flag.Literals("type", ["all", "issue", "pr"]).pipe(
+      Flag.withAlias("t"),
+      Flag.withDefault("all" as const),
+      Flag.withDescription("Filter by kind: issue, pr, or all (auto-injects is:issue / is:pr).")
+    ),
+    state: Flag.Literals("state", ["all", "open", "closed", "merged"]).pipe(
+      Flag.withDefault("all" as const),
+      Flag.withDescription("Filter by state: open, closed, merged, or all (auto-injects is:<state>).")
+    ),
+    label: Flag.String("label").pipe(
+      Flag.withAlias("l"),
+      Flag.optional,
+      Flag.withDescription("Comma-separated label filter(s) (auto-injects label:... qualifiers).")
     ),
     limit: Flag.Int("limit").pipe(
       Flag.withAlias("L"),
@@ -33,13 +99,27 @@ export const searchCommand = Command.make(
       const resolver = yield* RepoResolver
       const gh = yield* GitHubClient
 
-      let fullQuery = config.query.trim()
-      const hasRepoQualifier = /\brepo:\S+/i.test(fullQuery) || /\borg:\S+/i.test(fullQuery)
-      if (!config.allRepos && !hasRepoQualifier) {
-        const repoOpt = yield* resolver.resolveRepo(shared.repo).pipe(Effect.option)
-        if (Option.isSome(repoOpt)) {
-          fullQuery = `repo:${formatRepo(repoOpt.value)} ${fullQuery}`
-        }
+      const rawQuery = Option.getOrElse(config.query, () => "")
+      const hasRepoQualifier = /\brepo:\S+/i.test(rawQuery) || /\borg:\S+/i.test(rawQuery)
+      const repoOpt =
+        !config.allRepos && !hasRepoQualifier
+          ? yield* resolver.resolveRepo(shared.repo).pipe(Effect.option)
+          : Option.none<RepoId>()
+
+      const fullQuery = buildSearchQuery(rawQuery, {
+        repo: Option.getOrUndefined(repoOpt),
+        allRepos: config.allRepos,
+        type: config.type,
+        state: config.state,
+        labels: parseCommaList(config.label)
+      })
+
+      if (fullQuery.trim().length === 0) {
+        return yield* new RefParseError({
+          input: rawQuery,
+          message: "Search query is empty.",
+          hint: "Pass a query string or at least one filter such as --type issue, --state open, or --label <name>."
+        })
       }
 
       const result = yield* gh.search(fullQuery, {
@@ -92,6 +172,6 @@ export const searchCommand = Command.make(
     })
 ).pipe(
   Command.withDescription(
-    "Search GitHub issues and PRs with lightweight auto-pagination (up to 500, no 504 timeouts) and auto repo scoping."
+    "Search GitHub issues and PRs with --type/--state/--label filters, auto repo scoping, and lightweight pagination (up to 500)."
   )
 )

@@ -823,7 +823,7 @@ export const GitHubClientLive: Layer.Layer<
           HttpClientRequest.setHeaders({
             Authorization: `Bearer ${token}`,
             Accept: "application/vnd.github+json",
-            "User-Agent": "bgh/0.3.0",
+            "User-Agent": "bgh/0.3.1",
             "GraphQL-Features": "sub_issues,issue_types"
           }),
           HttpClientRequest.bodyJsonUnsafe(

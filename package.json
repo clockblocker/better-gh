@@ -1,6 +1,6 @@
 {
   "name": "better-gh",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "bgh — an Effect v4 + Bun agent-first GitHub CLI: batched GraphQL, Wayfinder issue-graph ops, mega-PR inspection, progressive disclosure, SQLite cache, and safe mutations.",
   "license": "MIT",
   "repository": {
