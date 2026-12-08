@@ -1,41 +1,45 @@
 {
-  "name": "better-gh",
-  "version": "0.4.0",
-  "description": "bgh — an Effect v4 + Bun agent-first GitHub CLI: batched GraphQL, Wayfinder issue-graph ops, mega-PR inspection, progressive disclosure, SQLite cache, and safe mutations.",
-  "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/clockblocker/better-gh.git"
-  },
-  "homepage": "https://github.com/clockblocker/better-gh#readme",
-  "keywords": [
-    "github",
-    "cli",
-    "bgh",
-    "effect",
-    "bun",
-    "wayfinder",
-    "agents",
-    "graphql"
-  ],
-  "type": "module",
-  "bin": {
-    "bgh": "./src/bin.ts",
-    "better-gh": "./src/bin.ts"
-  },
-  "scripts": {
-    "dev": "bun run src/bin.ts",
-    "typecheck": "tsc --noEmit",
-    "test": "bun test",
-    "bench": "bun run bench/run.ts",
-    "build": "bun build src/bin.ts --compile --outfile dist/bgh"
-  },
-  "dependencies": {
-    "@effect/platform-bun": "4.2.1",
-    "effect": "4.2.1"
-  },
-  "devDependencies": {
-    "@types/bun": "^1.4.5",
-    "typescript": "^7.0.2"
-  }
+    "name":  "better-gh",
+    "version":  "0.4.0",
+    "description":  "bgh Ã¢â‚¬â€ an Effect v4 + Bun agent-first GitHub CLI: batched GraphQL, Wayfinder issue-graph ops, mega-PR inspection, progressive disclosure, SQLite cache, and safe mutations.",
+    "license":  "MIT",
+    "repository":  {
+                       "type":  "git",
+                       "url":  "https://github.com/clockblocker/better-gh.git"
+                   },
+    "homepage":  "https://github.com/clockblocker/better-gh#readme",
+    "keywords":  [
+                     "github",
+                     "cli",
+                     "bgh",
+                     "effect",
+                     "bun",
+                     "wayfinder",
+                     "agents",
+                     "graphql"
+                 ],
+    "type":  "module",
+    "bin":  {
+                "bgh":  "./src/bin.ts",
+                "better-gh":  "./src/bin.ts"
+            },
+    "scripts":  {
+                    "dev":  "bun run src/bin.ts",
+                    "typecheck": "bun node_modules/typescript/lib/tsc.js --noEmit",
+                    "test":  "bun test",
+                    "bench":  "bun run bench/run.ts",
+                    "build":  "bun build src/bin.ts --compile --outfile dist/bgh",
+                    "schema:pull":  "bun run scripts/pull-github-schema.ts",
+                    "schema:codegen":  "bun run scripts/codegen-effect-schema.ts",
+                    "schema:check":  "bun run scripts/codegen-effect-schema.ts --check"
+                },
+    "dependencies":  {
+                         "@effect/platform-bun":  "4.2.1",
+                         "effect":  "4.2.1"
+                     },
+    "devDependencies":  {
+                            "@types/bun":  "^1.4.5",
+                            "typescript":  "^7.0.2",
+                            "graphql":  "^17.1.0"
+                        }
 }

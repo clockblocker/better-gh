@@ -317,7 +317,7 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
     const updatedBodies: Array<string> = []
     const { fullLayer } = makeTestLayer((body) => {
       if (/\bviewer\s*\{/.test(body.query)) {
-        return { json: { data: { viewer: { id: "U_ME", login: "clockblocker" } } } }
+        return { json: { data: { viewer: { id: "U_ME", login: "clockblocker" }, rateLimit: null } } }
       }
       if (body.query.includes("issueOrPullRequest(number: 276)")) {
         return {
@@ -408,7 +408,7 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
 
     const { fullLayer, calls } = makeTestLayer((body) => {
       if (/\bviewer\s*\{/.test(body.query)) {
-        return { json: { data: { viewer: { id: "U_ME", login: "clockblocker" } } } }
+        return { json: { data: { viewer: { id: "U_ME", login: "clockblocker" }, rateLimit: null } } }
       }
       if (body.query.includes("nameWithOwner")) {
         return {
@@ -417,8 +417,10 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
               repository: {
                 id: "R_1",
                 nameWithOwner: "clockblocker/reflect-cpp",
+                defaultBranchRef: { name: "main" },
                 labels: { nodes: [{ id: "L_MAP", name: "wayfinder:map" }] }
-              }
+              },
+              rateLimit: null
             }
           }
         }
@@ -588,10 +590,30 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
                             state: "FAILURE",
                             contexts: {
                               totalCount: 3,
+                              checkRunCountsByState: null,
+                              statusContextCountsByState: null,
                               pageInfo: { hasNextPage: true, endCursor: "c1" },
                               nodes: [
-                                { __typename: "CheckRun", name: "queued-job", status: "QUEUED", conclusion: null, detailsUrl: null },
-                                { __typename: "CheckRun", name: "passed-job", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: null }
+                                {
+                                  __typename: "CheckRun",
+                                  name: "queued-job",
+                                  status: "QUEUED",
+                                  conclusion: null,
+                                  detailsUrl: null,
+                                  startedAt: null,
+                                  completedAt: null,
+                                  checkSuite: { workflowRun: null }
+                                },
+                                {
+                                  __typename: "CheckRun",
+                                  name: "passed-job",
+                                  status: "COMPLETED",
+                                  conclusion: "SUCCESS",
+                                  detailsUrl: null,
+                                  startedAt: null,
+                                  completedAt: null,
+                                  checkSuite: { workflowRun: null }
+                                }
                               ]
                             }
                           }
@@ -600,7 +622,8 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
                     ]
                   }
                 }
-              }
+              },
+              rateLimit: null
             }
           }
         }
@@ -622,6 +645,8 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
                           state: "FAILURE",
                           contexts: {
                             totalCount: 3,
+                            checkRunCountsByState: null,
+                            statusContextCountsByState: null,
                             pageInfo: { hasNextPage: false, endCursor: null },
                             nodes: [
                               {
@@ -629,7 +654,10 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
                                 name: "macos-15-intel (tests)",
                                 status: "COMPLETED",
                                 conclusion: "FAILURE",
-                                detailsUrl: "https://github.com/clockblocker/reflect-cpp/actions/runs/100/job/987654"
+                                detailsUrl: "https://github.com/clockblocker/reflect-cpp/actions/runs/100/job/987654",
+                                startedAt: null,
+                                completedAt: null,
+                                checkSuite: { workflowRun: null }
                               }
                             ]
                           }
@@ -639,7 +667,8 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
                   ]
                 }
               }
-            }
+            },
+            rateLimit: null
           }
         }
       }
@@ -737,7 +766,7 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
     const closedIds: Array<string> = []
     const { fullLayer } = makeTestLayer((body) => {
       if (/\bviewer\s*\{/.test(body.query)) {
-        return { json: { data: { viewer: { id: "U_ME", login: "clockblocker" } } } }
+        return { json: { data: { viewer: { id: "U_ME", login: "clockblocker" }, rateLimit: null } } }
       }
       if (body.query.includes("issueOrPullRequest")) {
         return {
@@ -822,6 +851,8 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
                         state: "FAILURE",
                         contexts: {
                           totalCount: 4,
+                          checkRunCountsByState: null,
+                          statusContextCountsByState: null,
                           pageInfo: { hasNextPage: false, endCursor: null },
                           nodes: [
                             {
@@ -830,6 +861,8 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
                               status: "COMPLETED",
                               conclusion: "CANCELLED",
                               detailsUrl: "https://github.com/clockblocker/reflect-cpp/actions/runs/1/job/10",
+                              startedAt: null,
+                              completedAt: null,
                               checkSuite: { workflowRun: { event: "push", runNumber: 5, workflow: { name: "linux" } } }
                             },
                             {
@@ -838,6 +871,8 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
                               status: "IN_PROGRESS",
                               conclusion: null,
                               detailsUrl: "https://github.com/clockblocker/reflect-cpp/actions/runs/1/job/11",
+                              startedAt: null,
+                              completedAt: null,
                               checkSuite: { workflowRun: { event: "pull_request", runNumber: 6, workflow: { name: "macos" } } }
                             },
                             {
@@ -846,6 +881,8 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
                               status: "QUEUED",
                               conclusion: null,
                               detailsUrl: null,
+                              startedAt: null,
+                              completedAt: null,
                               checkSuite: { workflowRun: { event: "pull_request", runNumber: 6, workflow: { name: "macos" } } }
                             },
                             {
@@ -854,6 +891,8 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
                               status: "COMPLETED",
                               conclusion: "SUCCESS",
                               detailsUrl: null,
+                              startedAt: null,
+                              completedAt: null,
                               checkSuite: { workflowRun: { event: "pull_request", runNumber: 6, workflow: { name: "code-checks" } } }
                             }
                           ]
@@ -864,7 +903,8 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
                 ]
               }
             }
-          }
+          },
+          rateLimit: null
         }
       }
     }))
@@ -955,7 +995,8 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
                 ]
               }
             }
-          }
+          },
+          rateLimit: null
         }
       }
     }))
@@ -1034,7 +1075,7 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
     let removedCalled = false
     const { fullLayer } = makeTestLayer((body) => {
       if (/\bviewer\s*\{/.test(body.query)) {
-        return { json: { data: { viewer: { id: "U_AGENT2", login: "agent-2" } } } }
+        return { json: { data: { viewer: { id: "U_AGENT2", login: "agent-2" }, rateLimit: null } } }
       }
       if (body.query.includes("issueOrPullRequest(number: 276)")) {
         return {
@@ -1051,7 +1092,10 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
           json: {
             data: {
               addAssigneesToAssignable: {
-                assignable: { assignees: { nodes: [{ login: "agent-1" }, { login: "agent-2" }] } }
+                assignable: {
+                  __typename: "Issue",
+                  assignees: { nodes: [{ login: "agent-1" }, { login: "agent-2" }] }
+                }
               }
             }
           }
@@ -1362,6 +1406,7 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
               data: {
                 repository: {
                   issueOrPullRequest: {
+                    __typename: "PullRequest",
                     comments: {
                       pageInfo: { hasNextPage: false, endCursor: null },
                       nodes: [
@@ -1373,7 +1418,8 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
                       ]
                     }
                   }
-                }
+                },
+                rateLimit: null
               }
             }
           }

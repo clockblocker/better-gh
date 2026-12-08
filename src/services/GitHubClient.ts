@@ -1,4 +1,4 @@
-import { Context, Duration, Effect, Layer, Ref, Result } from "effect"
+import { Context, Duration, Effect, Layer, Option, Ref, Result, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
 import type {
   BatchItem,
@@ -26,6 +26,83 @@ import {
   GitHubRateLimitError,
   SyncConflictError
 } from "../errors.ts"
+import {
+  AddAssigneesDataSchema,
+  AddCommentDataSchema,
+  AddLabelsDataSchema,
+  AddPullRequestReviewDataSchema,
+  AddSubIssueDataSchema,
+  CloseIssueDataSchema,
+  ConvertPullRequestToDraftDataSchema,
+  CreateIssueDataSchema,
+  CreateLabelDataSchema,
+  CreatePullRequestDataSchema,
+  FetchSubIssuesPageDataSchema,
+  FetchSyncCommentsTailDataSchema,
+  GetAuthStatusDataSchema,
+  GetBranchChecksDataSchema,
+  GetCommentsDataSchema,
+  GetItemIssueOrPullRequestSchema,
+  GetPRChecksDataSchema,
+  GetPRCommitsDataSchema,
+  GetPRFilesDataSchema,
+  GetRepoMetaDataSchema,
+  GetSyncTargetIssueOrPullRequestSchema,
+  GetViewerDataSchema,
+  ListIssuesDataSchema,
+  ListPullRequestsDataSchema,
+  ListPullRequestsSearchDataSchema,
+  LoadMapTreeDataSchema,
+  MarkPullRequestReadyForReviewDataSchema,
+  RemoveAssigneesDataSchema,
+  RemoveBlockedByDataSchema,
+  RemoveLabelsDataSchema,
+  RemoveSubIssueDataSchema,
+  ReopenIssueDataSchema,
+  ResolveReviewThreadDataSchema,
+  SearchItemsDataSchema,
+  SubIssuesPageFieldsSchema,
+  UnresolveReviewThreadDataSchema,
+  UpdateIssueCommentDataSchema,
+  UpdateIssueDataSchema,
+  UpdatePullRequestDataSchema,
+  UserNodeFieldsSchema,
+  type CheckRunStateCount,
+  type DetailedStatusCheckRollupContext,
+  type FetchSyncCommentsTailData,
+  type GetBranchChecksData,
+  type GetCommentsData,
+  type GetItemPullRequest,
+  type GetPRChecksData,
+  type GetPRCommitsData,
+  type GetPRFilesData,
+  type GitHubBigInt,
+  type GitHubOperationDataSchemas,
+  type IssueCommentConnection,
+  type IssueCoreFields,
+  type IssueParent,
+  type LinkedIssueFields,
+  type ListIssuesData,
+  type ListPullRequestsData,
+  type ListPullRequestsSearchData,
+  type LiteStatusCheckRollupContext,
+  type LiteStatusCheckRollupContexts,
+  type PRCoreFields,
+  type PRListFields,
+  type RequestedReviewer,
+  type ReviewThreadFields,
+  type SearchItemsData,
+  type SearchItemsPullRequest,
+  type StatusCheckRollup,
+  type StatusCheckRollupSummaryFields,
+  type StatusContextStateCount,
+  type StatusState
+} from "../generated/github-schemas.ts"
+import {
+  assembleGraphQLDocument,
+  getOperationDocument,
+  type GitHubOperationName
+} from "../graphql/operations.ts"
 import { AuthService } from "./Auth.ts"
 import { CacheStore } from "./CacheStore.ts"
 
@@ -52,7 +129,7 @@ export interface RepoMetaInfo {
   readonly id: string
   readonly nameWithOwner: string
   readonly defaultBranch: string
-  readonly labels: Readonly<Record<string, string>> // lowercased label name -> node id
+  readonly labels: { readonly [key: string]: string } // lowercased label name -> node id
 }
 
 export interface BatchGetOptions {
@@ -285,7 +362,7 @@ export interface GitHubClientShape {
   readonly ensureLabels: (
     repo: RepoId,
     labels: ReadonlyArray<{ readonly name: string; readonly color: string; readonly description: string }>
-  ) => Effect.Effect<Readonly<Record<string, string>>, GitHubClientError>
+  ) => Effect.Effect<{ readonly [key: string]: string }, GitHubClientError>
   readonly createIssue: (
     repo: RepoId,
     input: CreateIssueInput
@@ -337,7 +414,7 @@ export interface GitHubClientShape {
   ) => Effect.Effect<void, GitHubClientError>
   readonly resolveUserIds: (
     logins: ReadonlyArray<string>
-  ) => Effect.Effect<Readonly<Record<string, string>>, GitHubClientError>
+  ) => Effect.Effect<{ readonly [key: string]: string }, GitHubClientError>
   readonly addAssignees: (
     repo: RepoId,
     assignableId: string,
@@ -441,257 +518,182 @@ interface TelemetryState {
   startedAtMs: number
 }
 
-interface RawGraphQLResponse {
-  readonly data?: Record<string, any> | null
-  readonly errors?: ReadonlyArray<{
-    readonly message: string
-    readonly type?: string
-    readonly path?: ReadonlyArray<string | number>
-  }>
+interface GraphQLErrorItem {
+  readonly message: string
+  readonly type?: string
+  readonly path?: ReadonlyArray<string | number>
 }
+
+interface RawGraphQLResponse {
+  readonly data?: Record<string, unknown> | null
+  readonly errors?: ReadonlyArray<GraphQLErrorItem>
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+
+const isNonNull = <T>(value: T | null | undefined): value is T =>
+  value !== null && value !== undefined
+
+const parseFullDatabaseId = (raw: GitHubBigInt | null): number | null => {
+  if (typeof raw === "number") return Number.isSafeInteger(raw) ? raw : null
+  if (typeof raw === "string") {
+    const parsed = Number(raw)
+    return Number.isSafeInteger(parsed) ? parsed : null
+  }
+  return null
+}
+
+const decodeGraphQLData = <A>(
+  schema: Schema.Decoder<A>,
+  data: unknown,
+  operation: string
+): Effect.Effect<A, GitHubGraphQLError> =>
+  Schema.decodeUnknownEffect(schema)(data).pipe(
+    Effect.mapError((err) =>
+      new GitHubGraphQLError({
+        message: `Failed to decode GitHub GraphQL response for ${operation}: ${err.message}`,
+        errors: [{ message: err.message, type: "SCHEMA_DECODE_ERROR" }],
+        hint: "GitHub may have changed the GraphQL payload shape. Run `bun run schema:pull && bun run schema:codegen` or inspect with `bgh api graphql`."
+      })
+    )
+  )
+
+const RestPRFileSchema = Schema.Struct({
+  filename: Schema.optional(Schema.String),
+  previous_filename: Schema.optional(Schema.NullOr(Schema.String)),
+  status: Schema.optional(Schema.String),
+  additions: Schema.optional(Schema.Number),
+  deletions: Schema.optional(Schema.Number),
+  patch: Schema.optional(Schema.NullOr(Schema.String))
+})
+const RestPRFilesSchema = Schema.Array(RestPRFileSchema)
+
+const RestJobStepSchema = Schema.Struct({
+  number: Schema.optional(Schema.Number),
+  name: Schema.optional(Schema.String),
+  status: Schema.optional(Schema.String),
+  conclusion: Schema.optional(Schema.NullOr(Schema.String))
+})
+const RestJobDetailSchema = Schema.Struct({
+  id: Schema.optional(Schema.Number),
+  run_id: Schema.optional(Schema.NullOr(Schema.Number)),
+  name: Schema.optional(Schema.String),
+  status: Schema.optional(Schema.String),
+  conclusion: Schema.optional(Schema.NullOr(Schema.String)),
+  started_at: Schema.optional(Schema.NullOr(Schema.String)),
+  completed_at: Schema.optional(Schema.NullOr(Schema.String)),
+  html_url: Schema.optional(Schema.NullOr(Schema.String)),
+  steps: Schema.optional(Schema.NullOr(Schema.Array(Schema.NullOr(RestJobStepSchema))))
+})
 
 const gqStr = (s: string): string => JSON.stringify(s)
 
-const commentsSelection = (mode: CommentsMode): string => {
-  if (mode === "none") return "comments { totalCount }"
-  if (mode === "latest") {
-    return `comments(last: 5) { totalCount nodes { id author { login } body createdAt updatedAt url } }`
-  }
-  return `comments(first: 100) { totalCount nodes { id author { login } body createdAt updatedAt url } }`
-}
-
-const issueCoreSelection = (includeBody: boolean, commentsMode: CommentsMode): string => `
-  id
-  databaseId
-  number
-  title
-  state
-  stateReason
-  url
-  author { login }
-  ${includeBody ? "body" : ""}
-  labels(first: 20) { nodes { name } }
-  assignees(first: 10) { nodes { login } }
-  createdAt
-  updatedAt
-  closedAt
-  ${commentsSelection(commentsMode)}
-  parent { number title state url }
-  subIssuesSummary { total completed percentCompleted }
-  blockedBy(first: 25) { nodes { number title state url repository { nameWithOwner } } }
-  blocking(first: 25) { nodes { number title state url repository { nameWithOwner } } }
-`
-
-const prListSelection = (includeBody: boolean): string => `
-  id
-  databaseId
-  number
-  title
-  state
-  isDraft
-  url
-  author { login }
-  ${includeBody ? "body" : ""}
-  labels(first: 20) { nodes { name } }
-  assignees(first: 10) { nodes { login } }
-  headRefName
-  baseRefName
-  mergeable
-  mergeStateStatus
-  reviewDecision
-  additions
-  deletions
-  changedFiles
-  createdAt
-  updatedAt
-  mergedAt
-  comments { totalCount }
-  reviews { totalCount }
-  reviewThreads(first: 20) {
-    totalCount
-    nodes { isResolved }
-  }
-  reviewRequests(first: 10) {
-    totalCount
-    nodes { requestedReviewer { __typename ... on User { login } ... on Team { name } } }
-  }
-  commits(last: 1) {
-    nodes {
-      commit {
-        oid
-        statusCheckRollup {
-          state
-          contexts {
-            totalCount
-            checkRunCountsByState { state count }
-            statusContextCountsByState { state count }
-          }
-        }
-      }
-    }
-  }
-`
-
-const prCoreSelection = (includeBody: boolean, commentsMode: CommentsMode): string => `
-  id
-  databaseId
-  number
-  title
-  state
-  isDraft
-  url
-  author { login }
-  ${includeBody ? "body" : ""}
-  labels(first: 20) { nodes { name } }
-  assignees(first: 10) { nodes { login } }
-  headRefName
-  baseRefName
-  mergeable
-  mergeStateStatus
-  reviewDecision
-  additions
-  deletions
-  changedFiles
-  createdAt
-  updatedAt
-  mergedAt
-  ${commentsSelection(commentsMode)}
-  reviews(last: 20) {
-    totalCount
-    nodes { author { login } state body submittedAt }
-  }
-  reviewRequests(first: 10) {
-    totalCount
-    nodes { requestedReviewer { __typename ... on User { login } ... on Team { name } } }
-  }
-  reviewThreads(first: 50) {
-    totalCount
-    nodes {
-      id
-      isResolved
-      isOutdated
-      path
-      line
-      originalLine
-      comments(first: 10) {
-        nodes { author { login } body createdAt url }
-      }
-    }
-  }
-  closingIssuesReferences(first: 15) {
-    nodes { number title state url repository { nameWithOwner } }
-  }
-  commits(last: 1) {
-    nodes {
-      commit {
-        oid
-        statusCheckRollup {
-          state
-          contexts(first: 100) {
-            totalCount
-            checkRunCountsByState { state count }
-            statusContextCountsByState { state count }
-            pageInfo { hasNextPage endCursor }
-            nodes {
-              __typename
-              ... on CheckRun { name status conclusion detailsUrl }
-              ... on StatusContext { context state description targetUrl }
-            }
-          }
-        }
-      }
-    }
-  }
-`
-
-const normalizeLinked = (raw: any): LinkedIssueRef => ({
-  number: Number(raw.number),
-  title: String(raw.title ?? ""),
-  state: String(raw.state ?? "OPEN"),
-  url: String(raw.url ?? ""),
-  ...(raw.repository?.nameWithOwner ? { repo: String(raw.repository.nameWithOwner) } : {})
+const commentVars = (
+  mode: CommentsMode
+): { readonly includeComments: boolean; readonly commentLimit: number } => ({
+  includeComments: mode !== "none",
+  commentLimit: mode === "all" ? 100 : 5
 })
 
-const normalizeComments = (rawComments: any): { readonly count: number; readonly items: ReadonlyArray<CommentItem> } => {
-  const count = Number(rawComments?.totalCount ?? 0)
-  const nodes: ReadonlyArray<any> = rawComments?.nodes ?? []
-  const items: Array<CommentItem> = nodes.filter(Boolean).map((c) => ({
-    id: String(c.id ?? ""),
-    author: String(c.author?.login ?? "ghost"),
-    body: String(c.body ?? ""),
-    createdAt: String(c.createdAt ?? ""),
-    updatedAt: String(c.updatedAt ?? ""),
-    url: String(c.url ?? "")
+const normalizeLinked = (raw: LinkedIssueFields | IssueParent): LinkedIssueRef => ({
+  number: raw.number,
+  title: raw.title,
+  state: raw.state,
+  url: raw.url,
+  ...("repository" in raw && raw.repository.nameWithOwner
+    ? { repo: raw.repository.nameWithOwner }
+    : {})
+})
+
+const normalizeComments = (
+  rawComments: IssueCommentConnection | { readonly totalCount: number } | null | undefined
+): { readonly count: number; readonly items: ReadonlyArray<CommentItem> } => {
+  if (!rawComments) return { count: 0, items: [] }
+  const nodes = "nodes" in rawComments ? (rawComments.nodes ?? []) : []
+  const items: Array<CommentItem> = nodes.filter(isNonNull).map((c) => ({
+    id: c.id,
+    author: c.author?.login ?? "ghost",
+    body: c.body,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt,
+    url: c.url
   }))
-  return { count, items }
+  return { count: rawComments.totalCount, items }
 }
 
-const normalizeIssue = (raw: any, repo: RepoId, subIssues: ReadonlyArray<NormalizedIssue> = []): NormalizedIssue => {
+const normalizeIssue = (
+  raw: IssueCoreFields,
+  repo: RepoId,
+  subIssues: ReadonlyArray<NormalizedIssue> = []
+): NormalizedIssue => {
   const { count, items } = normalizeComments(raw.comments)
   return {
     kind: "issue",
-    id: String(raw.id),
-    databaseId: typeof raw.databaseId === "number" ? raw.databaseId : null,
+    id: raw.id,
+    databaseId: raw.databaseId,
     repo,
-    number: Number(raw.number),
-    title: String(raw.title ?? ""),
+    number: raw.number,
+    title: raw.title,
     state: raw.state === "CLOSED" ? "CLOSED" : "OPEN",
-    stateReason: raw.stateReason ? String(raw.stateReason) : null,
-    url: String(raw.url ?? ""),
-    author: String(raw.author?.login ?? "ghost"),
-    body: String(raw.body ?? ""),
-    labels: (raw.labels?.nodes ?? []).filter(Boolean).map((l: any) => String(l.name)),
-    assignees: (raw.assignees?.nodes ?? []).filter(Boolean).map((a: any) => String(a.login)),
-    createdAt: String(raw.createdAt ?? ""),
-    updatedAt: String(raw.updatedAt ?? ""),
-    closedAt: raw.closedAt ? String(raw.closedAt) : null,
+    stateReason: raw.stateReason,
+    url: raw.url,
+    author: raw.author?.login ?? "ghost",
+    body: raw.body ?? "",
+    labels: (raw.labels?.nodes ?? []).filter(isNonNull).map((l) => l.name),
+    assignees: (raw.assignees.nodes ?? []).filter(isNonNull).map((a) => a.login),
+    createdAt: raw.createdAt,
+    updatedAt: raw.updatedAt,
+    closedAt: raw.closedAt,
     commentCount: count,
     comments: items,
     parent: raw.parent ? normalizeLinked(raw.parent) : null,
-    subIssuesSummary: raw.subIssuesSummary
-      ? {
-          total: Number(raw.subIssuesSummary.total ?? 0),
-          completed: Number(raw.subIssuesSummary.completed ?? 0),
-          percentCompleted: Number(raw.subIssuesSummary.percentCompleted ?? 0)
-        }
-      : null,
+    subIssuesSummary: {
+      total: raw.subIssuesSummary.total,
+      completed: raw.subIssuesSummary.completed,
+      percentCompleted: raw.subIssuesSummary.percentCompleted
+    },
     subIssues,
-    blockedBy: (raw.blockedBy?.nodes ?? []).filter(Boolean).map(normalizeLinked),
-    blocking: (raw.blocking?.nodes ?? []).filter(Boolean).map(normalizeLinked)
+    blockedBy: (raw.blockedBy.nodes ?? []).filter(isNonNull).map(normalizeLinked),
+    blocking: (raw.blocking.nodes ?? []).filter(isNonNull).map(normalizeLinked)
   }
 }
 
-const parseCheckContextNodes = (nodes: ReadonlyArray<any>): ReadonlyArray<CheckItem> => {
+type CheckContextNode = LiteStatusCheckRollupContext | DetailedStatusCheckRollupContext
+
+const parseCheckContextNodes = (
+  nodes: ReadonlyArray<CheckContextNode | null>
+): ReadonlyArray<CheckItem> => {
   const checks: Array<CheckItem> = []
   for (const n of nodes) {
     if (!n) continue
     if (n.__typename === "CheckRun") {
-      const url = n.detailsUrl ? String(n.detailsUrl) : null
-      const wfRun = n.checkSuite?.workflowRun
+      const url = n.detailsUrl
+      const wfRun = "checkSuite" in n ? n.checkSuite.workflowRun : null
       checks.push({
         kind: "check_run",
-        name: String(n.name ?? ""),
-        status: String(n.status ?? ""),
-        conclusion: n.conclusion ? String(n.conclusion) : null,
+        name: n.name,
+        status: n.status,
+        conclusion: n.conclusion,
         description: null,
         url,
         jobId: extractJobIdFromUrl(url),
-        workflow: wfRun?.workflow?.name ? String(wfRun.workflow.name) : null,
-        event: wfRun?.event ? String(wfRun.event) : null,
-        runNumber: typeof wfRun?.runNumber === "number" ? wfRun.runNumber : null,
-        startedAt: n.startedAt ? String(n.startedAt) : null,
-        completedAt: n.completedAt ? String(n.completedAt) : null
+        workflow: wfRun?.workflow.name ?? null,
+        event: wfRun?.event ?? null,
+        runNumber: wfRun?.runNumber ?? null,
+        startedAt: "startedAt" in n ? n.startedAt : null,
+        completedAt: "completedAt" in n ? n.completedAt : null
       })
     } else if (n.__typename === "StatusContext") {
-      const state = String(n.state ?? "").toUpperCase()
+      const state = n.state.toUpperCase()
       const isPendingStatus = state === "PENDING" || state === "EXPECTED"
       checks.push({
         kind: "status_context",
-        name: String(n.context ?? ""),
+        name: n.context,
         status: isPendingStatus ? "PENDING" : "COMPLETED",
         conclusion: isPendingStatus ? null : state,
-        description: n.description ? String(n.description) : null,
-        url: n.targetUrl ? String(n.targetUrl) : null,
+        description: n.description,
+        url: n.targetUrl,
         jobId: null,
         workflow: null,
         event: null,
@@ -708,6 +710,19 @@ interface RawStateCount {
   readonly state?: string
   readonly count?: number
 }
+
+interface ServerCheckCounts {
+  readonly checkRunCountsByState?: ReadonlyArray<RawStateCount>
+  readonly statusContextCountsByState?: ReadonlyArray<RawStateCount>
+}
+
+const toServerCheckCounts = (
+  checkRunCountsByState: ReadonlyArray<CheckRunStateCount> | null,
+  statusContextCountsByState: ReadonlyArray<StatusContextStateCount> | null
+): ServerCheckCounts => ({
+  checkRunCountsByState: checkRunCountsByState ?? undefined,
+  statusContextCountsByState: statusContextCountsByState ?? undefined
+})
 
 export const buildChecksRollup = (
   state: string | null,
@@ -834,101 +849,128 @@ export const buildChecksRollup = (
   }
 }
 
-const normalizeChecks = (rollup: any): ChecksRollup | null => {
+type GeneratedStatusCheckRollup =
+  | StatusCheckRollupSummaryFields
+  | { readonly state: StatusState; readonly contexts: LiteStatusCheckRollupContexts }
+  | StatusCheckRollup
+
+const normalizeChecks = (rollup: GeneratedStatusCheckRollup | null | undefined): ChecksRollup | null => {
   if (!rollup) return null
-  const checks = parseCheckContextNodes(rollup.contexts?.nodes ?? [])
-  const totalCount =
-    typeof rollup.contexts?.totalCount === "number" ? rollup.contexts.totalCount : undefined
-  return buildChecksRollup(rollup.state ? String(rollup.state) : null, checks, totalCount, {
-    checkRunCountsByState: rollup.contexts?.checkRunCountsByState,
-    statusContextCountsByState: rollup.contexts?.statusContextCountsByState
-  })
+  const checks =
+    "nodes" in rollup.contexts ? parseCheckContextNodes(rollup.contexts.nodes ?? []) : []
+  return buildChecksRollup(
+    rollup.state,
+    checks,
+    rollup.contexts.totalCount,
+    toServerCheckCounts(
+      rollup.contexts.checkRunCountsByState,
+      rollup.contexts.statusContextCountsByState
+    )
+  )
 }
 
-const normalizePR = (raw: any, repo: RepoId): NormalizedPullRequest => {
+const formatRequestedReviewer = (rev: RequestedReviewer | null): string => {
+  if (!rev) return ""
+  switch (rev.__typename) {
+    case "User":
+      return `@${rev.login}`
+    case "Team":
+      return `team:${rev.name}`
+    default:
+      return ""
+  }
+}
+
+type NormalizablePullRequest =
+  | PRListFields
+  | PRCoreFields
+  | GetItemPullRequest
+  | SearchItemsPullRequest
+
+const normalizePR = (raw: NormalizablePullRequest, repo: RepoId): NormalizedPullRequest => {
   const { count, items } = normalizeComments(raw.comments)
-  const lastCommit = raw.commits?.nodes?.[0]?.commit
-  const reviews: Array<ReviewItem> = (raw.reviews?.nodes ?? []).filter(Boolean).map((r: any) => ({
-    author: String(r.author?.login ?? "ghost"),
-    state: String(r.state ?? ""),
-    body: String(r.body ?? ""),
-    submittedAt: r.submittedAt ? String(r.submittedAt) : null
-  }))
-  const reviewThreads: Array<ReviewThreadItem> = (raw.reviewThreads?.nodes ?? [])
-    .filter(Boolean)
-    .map((th: any) => ({
-      id: String(th.id ?? ""),
-      isResolved: Boolean(th.isResolved),
-      isOutdated: Boolean(th.isOutdated),
-      path: String(th.path ?? ""),
-      line: typeof th.line === "number" ? th.line : null,
-      originalLine: typeof th.originalLine === "number" ? th.originalLine : null,
-      comments: (th.comments?.nodes ?? []).filter(Boolean).map((c: any) => ({
-        author: String(c.author?.login ?? "ghost"),
-        body: String(c.body ?? ""),
-        createdAt: String(c.createdAt ?? ""),
-        url: String(c.url ?? "")
+  const lastCommit = raw.commits.nodes?.[0]?.commit
+  const reviews: Array<ReviewItem> =
+    raw.reviews && "nodes" in raw.reviews
+      ? (raw.reviews.nodes ?? []).filter(isNonNull).map((r) => ({
+          author: r.author?.login ?? "ghost",
+          state: r.state,
+          body: r.body,
+          submittedAt: r.submittedAt
+        }))
+      : []
+
+  const threadNodes = (raw.reviewThreads.nodes ?? []).filter(isNonNull)
+  const unresolvedThreadCount = threadNodes.filter((t) => !t.isResolved).length
+  const reviewThreads: Array<ReviewThreadItem> = threadNodes
+    .filter((th): th is ReviewThreadFields => "id" in th)
+    .map((th) => ({
+      id: th.id,
+      isResolved: th.isResolved,
+      isOutdated: th.isOutdated,
+      path: th.path,
+      line: th.line,
+      originalLine: th.originalLine,
+      comments: (th.comments.nodes ?? []).filter(isNonNull).map((c) => ({
+        author: c.author?.login ?? "ghost",
+        body: c.body,
+        createdAt: c.createdAt,
+        url: c.url
       }))
     }))
 
   const reviewRequests: Array<string> = (raw.reviewRequests?.nodes ?? [])
-    .filter(Boolean)
-    .map((rr: any) => {
-      const rev = rr.requestedReviewer
-      if (!rev) return ""
-      if (rev.login) return `@${rev.login}`
-      if (rev.name) return `team:${rev.name}`
-      return ""
-    })
-    .filter((s: string) => s.length > 0)
+    .filter(isNonNull)
+    .map((rr) => formatRequestedReviewer(rr.requestedReviewer))
+    .filter((s) => s.length > 0)
 
-  const reviewCount =
-    typeof raw.reviews?.totalCount === "number" ? raw.reviews.totalCount : reviews.length
-  const totalThreadCount =
-    typeof raw.reviewThreads?.totalCount === "number"
-      ? raw.reviewThreads.totalCount
-      : reviewThreads.length
-  const unresolvedThreadCount = reviewThreads.filter((t) => !t.isResolved).length
-
+  const reviewCount = raw.reviews ? raw.reviews.totalCount : reviews.length
+  const totalThreadCount = raw.reviewThreads.totalCount
+  const rawState = "state" in raw ? raw.state : raw.prState
   const state: "OPEN" | "CLOSED" | "MERGED" =
-    raw.state === "MERGED" ? "MERGED" : raw.state === "CLOSED" ? "CLOSED" : "OPEN"
+    rawState === "MERGED" ? "MERGED" : rawState === "CLOSED" ? "CLOSED" : "OPEN"
+
+  const closingIssues =
+    "closingIssuesReferences" in raw
+      ? (raw.closingIssuesReferences?.nodes ?? []).filter(isNonNull).map(normalizeLinked)
+      : []
 
   return {
     kind: "pull_request",
-    id: String(raw.id),
-    databaseId: typeof raw.databaseId === "number" ? raw.databaseId : null,
+    id: raw.id,
+    databaseId: parseFullDatabaseId(raw.fullDatabaseId),
     repo,
-    number: Number(raw.number),
-    title: String(raw.title ?? ""),
+    number: raw.number,
+    title: raw.title,
     state,
-    isDraft: Boolean(raw.isDraft),
-    url: String(raw.url ?? ""),
-    author: String(raw.author?.login ?? "ghost"),
-    body: String(raw.body ?? ""),
-    labels: (raw.labels?.nodes ?? []).filter(Boolean).map((l: any) => String(l.name)),
-    assignees: (raw.assignees?.nodes ?? []).filter(Boolean).map((a: any) => String(a.login)),
-    headRefName: String(raw.headRefName ?? ""),
-    baseRefName: String(raw.baseRefName ?? ""),
-    headOid: lastCommit?.oid ? String(lastCommit.oid) : null,
-    mergeable: raw.mergeable ? String(raw.mergeable) : null,
-    mergeStateStatus: raw.mergeStateStatus ? String(raw.mergeStateStatus) : null,
-    reviewDecision: raw.reviewDecision ? String(raw.reviewDecision) : null,
+    isDraft: raw.isDraft,
+    url: raw.url,
+    author: raw.author?.login ?? "ghost",
+    body: raw.body ?? "",
+    labels: (raw.labels?.nodes ?? []).filter(isNonNull).map((l) => l.name),
+    assignees: (raw.assignees.nodes ?? []).filter(isNonNull).map((a) => a.login),
+    headRefName: raw.headRefName,
+    baseRefName: raw.baseRefName,
+    headOid: lastCommit?.oid ?? null,
+    mergeable: raw.mergeable,
+    mergeStateStatus: raw.mergeStateStatus,
+    reviewDecision: raw.reviewDecision,
     reviewCount,
     reviewRequests,
     totalThreadCount,
     unresolvedThreadCount,
-    additions: Number(raw.additions ?? 0),
-    deletions: Number(raw.deletions ?? 0),
-    changedFiles: Number(raw.changedFiles ?? 0),
-    createdAt: String(raw.createdAt ?? ""),
-    updatedAt: String(raw.updatedAt ?? ""),
-    mergedAt: raw.mergedAt ? String(raw.mergedAt) : null,
+    additions: raw.additions,
+    deletions: raw.deletions,
+    changedFiles: raw.changedFiles,
+    createdAt: raw.createdAt,
+    updatedAt: raw.updatedAt,
+    mergedAt: raw.mergedAt,
     commentCount: count,
     comments: items,
     reviews,
     reviewThreads,
     checks: normalizeChecks(lastCommit?.statusCheckRollup),
-    closingIssues: (raw.closingIssuesReferences?.nodes ?? []).filter(Boolean).map(normalizeLinked)
+    closingIssues
   }
 }
 
@@ -990,11 +1032,14 @@ export const GitHubClientLive: Layer.Layer<
 
     const viewerCacheRef = yield* Ref.make<ViewerInfo | undefined>(undefined)
 
-    const graphql = <T = Record<string, any>>(
+    const graphqlRaw = (
       query: string,
       variables?: Record<string, unknown>,
       options?: { readonly allowPartialNotFound?: boolean }
-    ): Effect.Effect<{ readonly data: T; readonly errors: ReadonlyArray<any> }, GitHubClientError> => {
+    ): Effect.Effect<
+      { readonly data: Record<string, unknown>; readonly errors: ReadonlyArray<GraphQLErrorItem> },
+      GitHubClientError
+    > => {
       const attempt = Effect.gen(function* () {
         const token = yield* auth.getToken
         yield* Ref.update(telemetryRef, (s) => ({ ...s, apiCalls: s.apiCalls + 1 }))
@@ -1108,7 +1153,8 @@ export const GitHubClientLive: Layer.Layer<
           })
         }
 
-        const rl = parsed.data?.rateLimit
+        const rawData = isRecord(parsed.data) ? parsed.data : {}
+        const rl = isRecord(rawData.rateLimit) ? rawData.rateLimit : null
         if (rl) {
           yield* Ref.update(telemetryRef, (s) => ({
             ...s,
@@ -1144,11 +1190,23 @@ export const GitHubClientLive: Layer.Layer<
           }
         }
 
-        return { data: (parsed.data ?? {}) as T, errors }
+        return { data: rawData, errors }
       })
 
       return retryWithRateLimitBackoff(attempt)
     }
+
+    const graphqlOperation = <K extends GitHubOperationName, A>(
+      operation: K,
+      schema: GitHubOperationDataSchemas[K] & Schema.Decoder<A>,
+      variables?: Record<string, unknown>,
+      options?: { readonly allowPartialNotFound?: boolean }
+    ): Effect.Effect<{ readonly data: A; readonly errors: ReadonlyArray<GraphQLErrorItem> }, GitHubClientError> =>
+      Effect.gen(function* () {
+        const res = yield* graphqlRaw(getOperationDocument(operation), variables, options)
+        const data = yield* decodeGraphQLData(schema, res.data, operation)
+        return { data, errors: res.errors }
+      })
 
     const restText = (
       urlPath: string,
@@ -1331,12 +1389,7 @@ export const GitHubClientLive: Layer.Layer<
     const getViewer: Effect.Effect<ViewerInfo, GitHubClientError> = Effect.gen(function* () {
       const cached = yield* Ref.get(viewerCacheRef)
       if (cached) return cached
-      const { data } = yield* graphql<{ viewer: { id: string; login: string } }>(`
-        query {
-          viewer { id login }
-          rateLimit { remaining cost resetAt }
-        }
-      `)
+      const { data } = yield* graphqlOperation("GetViewer", GetViewerDataSchema)
       const info: ViewerInfo = { id: data.viewer.id, login: data.viewer.login }
       yield* Ref.set(viewerCacheRef, info)
       return info
@@ -1344,15 +1397,7 @@ export const GitHubClientLive: Layer.Layer<
 
     const getAuthStatus: Effect.Effect<ViewerAuthStatus, GitHubClientError> = Effect.gen(
       function* () {
-        const { data } = yield* graphql<{
-          viewer: { id: string; login: string }
-          rateLimit?: { remaining?: number; limit?: number; cost?: number; resetAt?: string }
-        }>(`
-          query {
-            viewer { id login }
-            rateLimit { remaining limit cost resetAt }
-          }
-        `)
+        const { data } = yield* graphqlOperation("GetAuthStatus", GetAuthStatusDataSchema)
         const info: ViewerInfo = { id: data.viewer.id, login: data.viewer.login }
         yield* Ref.set(viewerCacheRef, info)
         const rl = data.rateLimit
@@ -1361,9 +1406,9 @@ export const GitHubClientLive: Layer.Layer<
           login: info.login,
           rateLimit: rl
             ? {
-                remaining: typeof rl.remaining === "number" ? rl.remaining : 0,
-                limit: typeof rl.limit === "number" ? rl.limit : 5000,
-                resetAt: String(rl.resetAt ?? "")
+                remaining: rl.remaining,
+                limit: rl.limit,
+                resetAt: rl.resetAt
               }
             : null
         }
@@ -1376,7 +1421,7 @@ export const GitHubClientLive: Layer.Layer<
     ): Effect.Effect<
       { readonly data: Record<string, unknown>; readonly errors: ReadonlyArray<unknown> },
       GitHubClientError
-    > => graphql<Record<string, unknown>>(query, variables)
+    > => graphqlRaw(query, variables)
 
     const getRepoMeta = (
       repo: RepoId,
@@ -1388,38 +1433,26 @@ export const GitHubClientLive: Layer.Layer<
         slug,
         cacheTtlSeconds,
         Effect.gen(function* () {
-          const { data } = yield* graphql<{ repository: any }>(
-            `
-            query($owner: String!, $name: String!) {
-              repository(owner: $owner, name: $name) {
-                id
-                nameWithOwner
-                defaultBranchRef { name }
-                labels(first: 100) {
-                  nodes { id name }
-                }
-              }
-              rateLimit { remaining cost resetAt }
-            }
-          `,
+          const { data } = yield* graphqlOperation(
+            "GetRepoMeta",
+            GetRepoMetaDataSchema,
             { owner: repo.owner, name: repo.name }
           )
-          if (!data.repository) {
+          const repository = data.repository
+          if (!repository) {
             return yield* new GitHubNotFoundError({
               resource: slug,
               hint: "Verify the repository exists and your token has read access."
             })
           }
           const labels: Record<string, string> = {}
-          for (const node of data.repository.labels?.nodes ?? []) {
-            if (node?.name && node?.id) {
-              labels[String(node.name).toLowerCase()] = String(node.id)
-            }
+          for (const node of (repository.labels?.nodes ?? []).filter(isNonNull)) {
+            labels[node.name.toLowerCase()] = node.id
           }
           return {
-            id: String(data.repository.id),
-            nameWithOwner: String(data.repository.nameWithOwner),
-            defaultBranch: String(data.repository.defaultBranchRef?.name ?? "main"),
+            id: repository.id,
+            nameWithOwner: repository.nameWithOwner,
+            defaultBranch: repository.defaultBranchRef?.name ?? "main",
             labels
           }
         })
@@ -1478,38 +1511,52 @@ export const GitHubClientLive: Layer.Layer<
                   (e, iIdx) => `
                   i${iIdx}: issueOrPullRequest(number: ${e.ref.number}) {
                     __typename
-                    ... on Issue { ${issueCoreSelection(includeBodies, commentsMode)} }
-                    ... on PullRequest { ${prCoreSelection(includeBodies, commentsMode)} }
+                    ... on Issue { ...IssueCoreFields }
+                    ... on PullRequest { ...PRCoreBaseFields prState: state }
                   }`
                 )
                 .join("\n")
               return `r${rIdx}: repository(owner: ${gqStr(bucket.repo.owner)}, name: ${gqStr(bucket.repo.name)}) {\n${itemFragments}\n}`
             })
 
-            const query = `query {\n${repoFragments.join("\n")}\nrateLimit { remaining cost resetAt }\n}`
-            const { data } = yield* graphql<Record<string, any>>(query, undefined, {
-              allowPartialNotFound: true
-            })
+            const query = assembleGraphQLDocument(
+              `query BatchGetItems($includeBody: Boolean!, $includeComments: Boolean!, $commentLimit: Int = 5) {\n${repoFragments.join("\n")}\nrateLimit { ...RateLimitFields }\n}`
+            )
+            const { data } = yield* graphqlRaw(
+              query,
+              {
+                includeBody: includeBodies,
+                ...commentVars(commentsMode)
+              },
+              { allowPartialNotFound: true }
+            )
 
             for (let rIdx = 0; rIdx < repoBuckets.length; rIdx++) {
               const bucket = repoBuckets[rIdx]!
-              const repoData = data[`r${rIdx}`]
+              const repoRaw = data[`r${rIdx}`]
+              const repoData = isRecord(repoRaw) ? repoRaw : null
               const repoSlug = formatRepo(bucket.repo)
               for (let iIdx = 0; iIdx < bucket.entries.length; iIdx++) {
                 const entry = bucket.entries[iIdx]!
                 const rawItem = repoData?.[`i${iIdx}`]
                 let item: BatchItem
-                if (!rawItem) {
+                if (rawItem === null || rawItem === undefined) {
                   item = {
                     kind: "not_found",
                     repo: bucket.repo,
                     number: entry.ref.number,
                     reason: `Issue or PR #${entry.ref.number} not found in ${repoSlug}.`
                   }
-                } else if (rawItem.__typename === "PullRequest") {
-                  item = normalizePR(rawItem, bucket.repo)
                 } else {
-                  item = normalizeIssue(rawItem, bucket.repo)
+                  const decoded = yield* decodeGraphQLData(
+                    GetItemIssueOrPullRequestSchema,
+                    rawItem,
+                    "BatchGetItems"
+                  )
+                  item =
+                    decoded.__typename === "PullRequest"
+                      ? normalizePR(decoded, bucket.repo)
+                      : normalizeIssue(decoded, bucket.repo)
                 }
                 resultsByIndex.set(entry.index, item)
                 const cacheKey = `item:${repoSlug.toLowerCase()}#${entry.ref.number}:b${includeBodies ? 1 : 0}:c${commentsMode}`
@@ -1534,41 +1581,21 @@ export const GitHubClientLive: Layer.Layer<
         while (cursor && pages < 20) {
           pages++
           const afterArg: string = cursor
-          const res: { readonly data: { repository: any } } = yield* graphql<{ repository: any }>(
-            `
-            query($owner: String!, $name: String!, $num: Int!, $after: String!) {
-              repository(owner: $owner, name: $name) {
-                issueOrPullRequest(number: $num) {
-                  ... on Issue {
-                    comments(first: 100, after: $after) {
-                      pageInfo { hasNextPage endCursor }
-                      nodes { id body url }
-                    }
-                  }
-                  ... on PullRequest {
-                    comments(first: 100, after: $after) {
-                      pageInfo { hasNextPage endCursor }
-                      nodes { id body url }
-                    }
-                  }
-                }
-              }
-              rateLimit { remaining cost resetAt }
-            }
-          `,
+          const res: { readonly data: FetchSyncCommentsTailData } = yield* graphqlOperation(
+            "FetchSyncCommentsTail",
+            FetchSyncCommentsTailDataSchema,
             { owner: repo.owner, name: repo.name, num: number, after: afterArg }
           )
           const conn = res.data.repository?.issueOrPullRequest?.comments
-          for (const c of conn?.nodes ?? []) {
-            if (!c) continue
+          for (const c of (conn?.nodes ?? []).filter(isNonNull)) {
             extra.push({
-              id: String(c.id ?? ""),
-              body: String(c.body ?? ""),
-              url: String(c.url ?? "")
+              id: c.id,
+              body: c.body,
+              url: c.url
             })
           }
-          cursor = conn?.pageInfo?.hasNextPage && conn?.pageInfo?.endCursor
-            ? String(conn.pageInfo.endCursor)
+          cursor = conn?.pageInfo.hasNextPage && conn.pageInfo.endCursor
+            ? conn.pageInfo.endCursor
             : null
         }
         return extra
@@ -1605,7 +1632,7 @@ export const GitHubClientLive: Layer.Layer<
               .map((e, iIdx) => {
                 const bodyField = e.spec.needBody ? "body" : ""
                 const commentsField = e.spec.needComments
-                  ? `comments(first: 100) { totalCount pageInfo { hasNextPage endCursor } nodes { id body url } }`
+                  ? `comments(first: 100) { totalCount pageInfo { ...PageInfoFields } nodes { ...SyncCommentNodeFields } }`
                   : ""
                 const inner = `id number url ${bodyField} ${commentsField}`
                 return `
@@ -1619,19 +1646,22 @@ export const GitHubClientLive: Layer.Layer<
             return `r${rIdx}: repository(owner: ${gqStr(bucket.repo.owner)}, name: ${gqStr(bucket.repo.name)}) {\n${itemFragments}\n}`
           })
 
-          const query = `query {\n${repoFragments.join("\n")}\nrateLimit { remaining cost resetAt }\n}`
-          const { data } = yield* graphql<Record<string, any>>(query, undefined, {
+          const query = assembleGraphQLDocument(
+            `query {\n${repoFragments.join("\n")}\nrateLimit { ...RateLimitFields }\n}`
+          )
+          const { data } = yield* graphqlRaw(query, undefined, {
             allowPartialNotFound: true
           })
 
           for (let rIdx = 0; rIdx < repoBuckets.length; rIdx++) {
             const bucket = repoBuckets[rIdx]!
-            const repoData = data[`r${rIdx}`]
+            const repoRaw = data[`r${rIdx}`]
+            const repoData = isRecord(repoRaw) ? repoRaw : null
             const repoSlug = formatRepo(bucket.repo)
             for (let iIdx = 0; iIdx < bucket.entries.length; iIdx++) {
               const entry = bucket.entries[iIdx]!
               const rawItem = repoData?.[`i${iIdx}`]
-              if (!rawItem) {
+              if (rawItem === null || rawItem === undefined) {
                 resultsByIndex.set(entry.index, {
                   kind: "not_found",
                   repo: bucket.repo,
@@ -1641,33 +1671,38 @@ export const GitHubClientLive: Layer.Layer<
                 continue
               }
 
+              const decoded = yield* decodeGraphQLData(
+                GetSyncTargetIssueOrPullRequestSchema,
+                rawItem,
+                "BatchGetSyncTargets"
+              )
+
               const comments: Array<SyncCommentNode> = []
-              if (entry.spec.needComments && rawItem.comments) {
-                for (const c of rawItem.comments.nodes ?? []) {
-                  if (!c) continue
+              if (entry.spec.needComments && decoded.comments) {
+                for (const c of (decoded.comments.nodes ?? []).filter(isNonNull)) {
                   comments.push({
-                    id: String(c.id ?? ""),
-                    body: String(c.body ?? ""),
-                    url: String(c.url ?? "")
+                    id: c.id,
+                    body: c.body,
+                    url: c.url
                   })
                 }
-                if (rawItem.comments.pageInfo?.hasNextPage && rawItem.comments.pageInfo?.endCursor) {
+                if (decoded.comments.pageInfo.hasNextPage && decoded.comments.pageInfo.endCursor) {
                   const tail = yield* fetchSyncCommentsTail(
                     bucket.repo,
                     entry.spec.number,
-                    String(rawItem.comments.pageInfo.endCursor)
+                    decoded.comments.pageInfo.endCursor
                   )
                   comments.push(...tail)
                 }
               }
 
               resultsByIndex.set(entry.index, {
-                kind: rawItem.__typename === "PullRequest" ? "pull_request" : "issue",
+                kind: decoded.__typename === "PullRequest" ? "pull_request" : "issue",
                 repo: bucket.repo,
-                number: Number(rawItem.number ?? entry.spec.number),
-                id: String(rawItem.id ?? ""),
-                url: String(rawItem.url ?? ""),
-                body: String(rawItem.body ?? ""),
+                number: decoded.number,
+                id: decoded.id,
+                url: decoded.url,
+                body: decoded.body ?? "",
                 comments
               })
             }
@@ -1685,25 +1720,21 @@ export const GitHubClientLive: Layer.Layer<
       commentsMode: CommentsMode
     ): Effect.Effect<{ readonly nodes: ReadonlyArray<NormalizedIssue>; readonly nextCursor: string | null }, GitHubClientError> =>
       Effect.gen(function* () {
-        const { data } = yield* graphql<{ repository: any }>(
-          `
-          query($owner: String!, $name: String!, $num: Int!, $after: String!) {
-            repository(owner: $owner, name: $name) {
-              issue(number: $num) {
-                subIssues(first: 50, after: $after) {
-                  pageInfo { hasNextPage endCursor }
-                  nodes { ${issueCoreSelection(includeChildBodies, commentsMode)} }
-                }
-              }
-            }
-            rateLimit { remaining cost resetAt }
+        const { data } = yield* graphqlOperation(
+          "FetchSubIssuesPage",
+          FetchSubIssuesPageDataSchema,
+          {
+            owner: repo.owner,
+            name: repo.name,
+            num: issueNumber,
+            after: afterCursor,
+            includeBody: includeChildBodies,
+            ...commentVars(commentsMode)
           }
-        `,
-          { owner: repo.owner, name: repo.name, num: issueNumber, after: afterCursor }
         )
         const conn = data.repository?.issue?.subIssues
-        const nodes = (conn?.nodes ?? []).filter(Boolean).map((n: any) => normalizeIssue(n, repo))
-        const nextCursor = conn?.pageInfo?.hasNextPage ? String(conn.pageInfo.endCursor) : null
+        const nodes = (conn?.nodes ?? []).filter(isNonNull).map((n) => normalizeIssue(n, repo))
+        const nextCursor = conn?.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null
         return { nodes, nextCursor }
       })
 
@@ -1725,35 +1756,36 @@ export const GitHubClientLive: Layer.Layer<
         for (let start = 0; start < needHydrate.length; start += CHUNK) {
           const chunk = needHydrate.slice(start, start + CHUNK)
           const fields = chunk
-            .map(
-              (p, idx) => `
-              p${idx}: issue(number: ${p.number}) {
-                subIssues(first: 50) {
-                  pageInfo { hasNextPage endCursor }
-                  nodes { ${issueCoreSelection(includeChildBodies, commentsMode)} }
-                }
-              }`
-            )
+            .map((p, idx) => `p${idx}: issue(number: ${p.number}) { ...SubIssuesPageFields }`)
             .join("\n")
 
-          const query = `
-            query {
+          const query = assembleGraphQLDocument(`
+            query HydrateChildren($includeBody: Boolean!, $includeComments: Boolean!, $commentLimit: Int = 5) {
               repository(owner: ${gqStr(repo.owner)}, name: ${gqStr(repo.name)}) {
                 ${fields}
               }
-              rateLimit { remaining cost resetAt }
+              rateLimit { ...RateLimitFields }
             }
-          `
-          const { data } = yield* graphql<{ repository: Record<string, any> }>(query)
+          `)
+          const { data } = yield* graphqlRaw(query, {
+            includeBody: includeChildBodies,
+            ...commentVars(commentsMode)
+          })
+          const repoData = isRecord(data.repository) ? data.repository : null
 
           for (let idx = 0; idx < chunk.length; idx++) {
             const parent = chunk[idx]!
-            const conn = data.repository?.[`p${idx}`]?.subIssues
+            const rawSlot = repoData?.[`p${idx}`]
+            const decoded =
+              rawSlot !== null && rawSlot !== undefined
+                ? yield* decodeGraphQLData(SubIssuesPageFieldsSchema, rawSlot, "HydrateChildrenBatch")
+                : null
+            const conn = decoded?.subIssues
             const collected: Array<NormalizedIssue> = (conn?.nodes ?? [])
-              .filter(Boolean)
-              .map((n: any) => normalizeIssue(n, repo))
-            let cursor: string | null = conn?.pageInfo?.hasNextPage
-              ? String(conn.pageInfo.endCursor)
+              .filter(isNonNull)
+              .map((n) => normalizeIssue(n, repo))
+            let cursor: string | null = conn?.pageInfo.hasNextPage
+              ? conn.pageInfo.endCursor
               : null
             while (cursor) {
               const page = yield* fetchSubIssuesPage(
@@ -1799,24 +1831,16 @@ export const GitHubClientLive: Layer.Layer<
         slug,
         options?.cacheTtlSeconds,
         Effect.gen(function* () {
-          const { data } = yield* graphql<{ repository: any }>(
-            `
-            query($owner: String!, $name: String!, $num: Int!) {
-              repository(owner: $owner, name: $name) {
-                issue(number: $num) {
-                  ${issueCoreSelection(true, commentsMode)}
-                  subIssues(first: 50) {
-                    pageInfo { hasNextPage endCursor }
-                    nodes {
-                      ${issueCoreSelection(includeChildBodies, commentsMode)}
-                    }
-                  }
-                }
-              }
-              rateLimit { remaining cost resetAt }
+          const { data } = yield* graphqlOperation(
+            "LoadMapTree",
+            LoadMapTreeDataSchema,
+            {
+              owner: repo.owner,
+              name: repo.name,
+              num: mapNumber,
+              includeBody: includeChildBodies,
+              ...commentVars(commentsMode)
             }
-          `,
-            { owner: repo.owner, name: repo.name, num: mapNumber }
           )
 
           const rawMap = data.repository?.issue
@@ -1828,12 +1852,12 @@ export const GitHubClientLive: Layer.Layer<
           }
 
           const conn = rawMap.subIssues
-          const children: Array<NormalizedIssue> = (conn?.nodes ?? [])
-            .filter(Boolean)
-            .map((n: any) => normalizeIssue(n, repo))
+          const children: Array<NormalizedIssue> = (conn.nodes ?? [])
+            .filter(isNonNull)
+            .map((n) => normalizeIssue(n, repo))
 
-          let cursor: string | null = conn?.pageInfo?.hasNextPage
-            ? String(conn.pageInfo.endCursor)
+          let cursor: string | null = conn.pageInfo.hasNextPage
+            ? conn.pageInfo.endCursor
             : null
           while (cursor) {
             const page = yield* fetchSubIssuesPage(
@@ -1915,20 +1939,9 @@ export const GitHubClientLive: Layer.Layer<
               ? Math.min(100, maxScan - scanned)
               : Math.min(100, limit - collected.length)
             const afterArg: string | null = cursor
-            const res: { readonly data: { repository: any } } = yield* graphql<{ repository: any }>(
-              `
-              query($owner: String!, $name: String!, $first: Int!, $after: String, $states: [IssueState!], $labels: [String!], $filterBy: IssueFilters) {
-                repository(owner: $owner, name: $name) {
-                  issues(first: $first, after: $after, states: $states, labels: $labels, filterBy: $filterBy, orderBy: { field: UPDATED_AT, direction: DESC }) {
-                    pageInfo { hasNextPage endCursor }
-                    nodes {
-                      ${issueCoreSelection(includeBodies, "none")}
-                    }
-                  }
-                }
-                rateLimit { remaining cost resetAt }
-              }
-            `,
+            const res: { readonly data: ListIssuesData } = yield* graphqlOperation(
+              "ListIssues",
+              ListIssuesDataSchema,
               {
                 owner: repo.owner,
                 name: repo.name,
@@ -1936,7 +1949,9 @@ export const GitHubClientLive: Layer.Layer<
                 after: afterArg,
                 states,
                 labels: labels ?? null,
-                filterBy: Object.keys(filterBy).length > 0 ? filterBy : null
+                filterBy: Object.keys(filterBy).length > 0 ? filterBy : null,
+                includeBody: includeBodies,
+                ...commentVars("none")
               }
             )
             if (!res.data.repository) {
@@ -1946,7 +1961,7 @@ export const GitHubClientLive: Layer.Layer<
               })
             }
             const conn = res.data.repository.issues
-            const nodes: ReadonlyArray<any> = (conn?.nodes ?? []).filter(Boolean)
+            const nodes = (conn.nodes ?? []).filter(isNonNull)
             for (const n of nodes) {
               scanned++
               const issue = normalizeIssue(n, repo)
@@ -1954,8 +1969,8 @@ export const GitHubClientLive: Layer.Layer<
                 collected.push(issue)
               }
             }
-            hasNext = Boolean(conn?.pageInfo?.hasNextPage)
-            cursor = conn?.pageInfo?.endCursor ? String(conn.pageInfo.endCursor) : null
+            hasNext = conn.pageInfo.hasNextPage
+            cursor = conn.pageInfo.endCursor
             if (nodes.length === 0) break
           }
 
@@ -2023,33 +2038,20 @@ export const GitHubClientLive: Layer.Layer<
               pages++
               const pageSize = Math.min(50, limit - collected.length)
               const afterArg: string | null = cursor
-              const res: { readonly data: { search: any } } = yield* graphql<{ search: any }>(
-                `
-                query($q: String!, $first: Int!, $after: String) {
-                  search(query: $q, type: ISSUE, first: $first, after: $after) {
-                    issueCount
-                    pageInfo { hasNextPage endCursor }
-                    nodes {
-                      __typename
-                      ... on PullRequest {
-                        ${prListSelection(includeBodies)}
-                      }
-                    }
-                  }
-                  rateLimit { remaining cost resetAt }
-                }
-              `,
-                { q: qStr, first: pageSize, after: afterArg }
+              const res: { readonly data: ListPullRequestsSearchData } = yield* graphqlOperation(
+                "ListPullRequestsSearch",
+                ListPullRequestsSearchDataSchema,
+                { q: qStr, first: pageSize, after: afterArg, includeBody: includeBodies }
               )
               const conn = res.data.search
-              totalCount = Number(conn?.issueCount ?? totalCount)
-              for (const n of conn?.nodes ?? []) {
-                if (n && n.__typename === "PullRequest") {
+              totalCount = conn.issueCount
+              for (const n of (conn.nodes ?? []).filter(isNonNull)) {
+                if (n.__typename === "PullRequest") {
                   collected.push(normalizePR(n, repo))
                 }
               }
-              hasNext = Boolean(conn?.pageInfo?.hasNextPage)
-              cursor = conn?.pageInfo?.endCursor ? String(conn.pageInfo.endCursor) : null
+              hasNext = conn.pageInfo.hasNextPage
+              cursor = conn.pageInfo.endCursor
             }
 
             return { totalCount, items: collected.slice(0, limit) }
@@ -2065,21 +2067,9 @@ export const GitHubClientLive: Layer.Layer<
             pages++
             const pageSize = Math.min(50, limit - collected.length)
             const afterArg: string | null = cursor
-            const res: { readonly data: { repository: any } } = yield* graphql<{ repository: any }>(
-              `
-              query($owner: String!, $name: String!, $first: Int!, $after: String, $states: [PullRequestState!], $baseRefName: String, $headRefName: String, $labels: [String!]) {
-                repository(owner: $owner, name: $name) {
-                  pullRequests(first: $first, after: $after, states: $states, baseRefName: $baseRefName, headRefName: $headRefName, labels: $labels, orderBy: { field: UPDATED_AT, direction: DESC }) {
-                    totalCount
-                    pageInfo { hasNextPage endCursor }
-                    nodes {
-                      ${prListSelection(includeBodies)}
-                    }
-                  }
-                }
-                rateLimit { remaining cost resetAt }
-              }
-            `,
+            const res: { readonly data: ListPullRequestsData } = yield* graphqlOperation(
+              "ListPullRequests",
+              ListPullRequestsDataSchema,
               {
                 owner: repo.owner,
                 name: repo.name,
@@ -2088,7 +2078,8 @@ export const GitHubClientLive: Layer.Layer<
                 states,
                 baseRefName: options?.base ?? null,
                 headRefName: options?.head ?? null,
-                labels: labels ?? null
+                labels: labels ?? null,
+                includeBody: includeBodies
               }
             )
             if (!res.data.repository) {
@@ -2098,14 +2089,14 @@ export const GitHubClientLive: Layer.Layer<
               })
             }
             const conn = res.data.repository.pullRequests
-            totalCount = Number(conn?.totalCount ?? 0)
-            const batch: Array<NormalizedPullRequest> = (conn?.nodes ?? [])
-              .filter(Boolean)
-              .map((n: any) => normalizePR(n, repo))
+            totalCount = conn.totalCount
+            const batch: Array<NormalizedPullRequest> = (conn.nodes ?? [])
+              .filter(isNonNull)
+              .map((n) => normalizePR(n, repo))
 
             collected.push(...batch)
-            hasNext = Boolean(conn?.pageInfo?.hasNextPage)
-            cursor = conn?.pageInfo?.endCursor ? String(conn.pageInfo.endCursor) : null
+            hasNext = conn.pageInfo.hasNextPage
+            cursor = conn.pageInfo.endCursor
           }
 
           return { totalCount, items: collected.slice(0, limit) }
@@ -2139,45 +2130,30 @@ export const GitHubClientLive: Layer.Layer<
             pages++
             const pageSize = Math.min(50, limit - items.length)
             const afterArg: string | null = cursor
-            const res: { readonly data: { search: any } } = yield* graphql<{ search: any }>(
-              `
-              query($q: String!, $first: Int!, $after: String) {
-                search(query: $q, type: ISSUE, first: $first, after: $after) {
-                  issueCount
-                  pageInfo { hasNextPage endCursor }
-                  nodes {
-                    __typename
-                    ... on Issue {
-                      repository { owner { login } name }
-                      ${issueCoreSelection(includeBodies, "none")}
-                    }
-                    ... on PullRequest {
-                      repository { owner { login } name }
-                      ${prListSelection(includeBodies)}
-                    }
-                  }
-                }
-                rateLimit { remaining cost resetAt }
+            const res: { readonly data: SearchItemsData } = yield* graphqlOperation(
+              "SearchItems",
+              SearchItemsDataSchema,
+              {
+                q: queryStr,
+                first: pageSize,
+                after: afterArg,
+                includeBody: includeBodies,
+                ...commentVars("none")
               }
-            `,
-              { q: queryStr, first: pageSize, after: afterArg }
             )
             const conn = res.data.search
-            totalCount = Number(conn?.issueCount ?? totalCount)
-            for (const n of conn?.nodes ?? []) {
-              if (!n || !n.repository) continue
-              const r: RepoId = {
-                owner: String(n.repository.owner?.login ?? ""),
-                name: String(n.repository.name ?? "")
-              }
+            totalCount = conn.issueCount
+            for (const n of (conn.nodes ?? []).filter(isNonNull)) {
               if (n.__typename === "PullRequest") {
+                const r: RepoId = { owner: n.repository.owner.login, name: n.repository.name }
                 items.push(normalizePR(n, r))
               } else if (n.__typename === "Issue") {
+                const r: RepoId = { owner: n.repository.owner.login, name: n.repository.name }
                 items.push(normalizeIssue(n, r))
               }
             }
-            hasNext = Boolean(conn?.pageInfo?.hasNextPage)
-            cursor = conn?.pageInfo?.endCursor ? String(conn.pageInfo.endCursor) : null
+            hasNext = conn.pageInfo.hasNextPage
+            cursor = conn.pageInfo.endCursor
           }
 
           return {
@@ -2211,33 +2187,9 @@ export const GitHubClientLive: Layer.Layer<
           while (hasNext && pages < 20) {
             pages++
             const afterArg: string | null = cursor
-            const res: { readonly data: { repository: any } } = yield* graphql<{ repository: any }>(
-              `
-              query($owner: String!, $name: String!, $num: Int!, $after: String) {
-                repository(owner: $owner, name: $name) {
-                  issueOrPullRequest(number: $num) {
-                    __typename
-                    ... on Issue {
-                      title url
-                      comments(first: 100, after: $after) {
-                        totalCount
-                        pageInfo { hasNextPage endCursor }
-                        nodes { id author { login } body createdAt updatedAt url }
-                      }
-                    }
-                    ... on PullRequest {
-                      title url
-                      comments(first: 100, after: $after) {
-                        totalCount
-                        pageInfo { hasNextPage endCursor }
-                        nodes { id author { login } body createdAt updatedAt url }
-                      }
-                    }
-                  }
-                }
-                rateLimit { remaining cost resetAt }
-              }
-            `,
+            const res: { readonly data: GetCommentsData } = yield* graphqlOperation(
+              "GetComments",
+              GetCommentsDataSchema,
               { owner: repo.owner, name: repo.name, num: number, after: afterArg }
             )
 
@@ -2249,23 +2201,22 @@ export const GitHubClientLive: Layer.Layer<
               })
             }
             kind = item.__typename === "PullRequest" ? "pull_request" : "issue"
-            title = String(item.title ?? "")
-            url = String(item.url ?? "")
+            title = item.title
+            url = item.url
             const conn = item.comments
-            totalCount = Number(conn?.totalCount ?? 0)
-            for (const c of conn?.nodes ?? []) {
-              if (!c) continue
+            totalCount = conn.totalCount
+            for (const c of (conn.nodes ?? []).filter(isNonNull)) {
               comments.push({
-                id: String(c.id ?? ""),
-                author: String(c.author?.login ?? "ghost"),
-                body: String(c.body ?? ""),
-                createdAt: String(c.createdAt ?? ""),
-                updatedAt: String(c.updatedAt ?? ""),
-                url: String(c.url ?? "")
+                id: c.id,
+                author: c.author?.login ?? "ghost",
+                body: c.body,
+                createdAt: c.createdAt,
+                updatedAt: c.updatedAt,
+                url: c.url
               })
             }
-            hasNext = Boolean(conn?.pageInfo?.hasNextPage)
-            cursor = conn?.pageInfo?.endCursor ? String(conn.pageInfo.endCursor) : null
+            hasNext = conn.pageInfo.hasNextPage
+            cursor = conn.pageInfo.endCursor
           }
 
           return { kind, number, title, url, totalCount, comments }
@@ -2276,7 +2227,7 @@ export const GitHubClientLive: Layer.Layer<
     const ensureLabels = (
       repo: RepoId,
       labels: ReadonlyArray<{ readonly name: string; readonly color: string; readonly description: string }>
-    ): Effect.Effect<Readonly<Record<string, string>>, GitHubClientError> =>
+    ): Effect.Effect<{ readonly [key: string]: string }, GitHubClientError> =>
       Effect.gen(function* () {
         const meta = yield* getRepoMeta(repo, 0)
         const map: Record<string, string> = { ...meta.labels }
@@ -2287,14 +2238,9 @@ export const GitHubClientLive: Layer.Layer<
             missing,
             (lbl) =>
               Effect.gen(function* () {
-                const { data } = yield* graphql<{ createLabel: { label: { id: string; name: string } } }>(
-                  `
-                  mutation($input: CreateLabelInput!) {
-                    createLabel(input: $input) {
-                      label { id name }
-                    }
-                  }
-                `,
+                const { data } = yield* graphqlOperation(
+                  "CreateLabel",
+                  CreateLabelDataSchema,
                   {
                     input: {
                       repositoryId: meta.id,
@@ -2340,19 +2286,22 @@ export const GitHubClientLive: Layer.Layer<
         }
         if (input.parentIssueId) mutationInput.parentIssueId = input.parentIssueId
 
-        const { data } = yield* graphql<{ createIssue: { issue: CreatedIssueResult } }>(
-          `
-          mutation($input: CreateIssueInput!) {
-            createIssue(input: $input) {
-              issue { id number title url }
-            }
-          }
-        `,
+        const { data } = yield* graphqlOperation(
+          "CreateIssue",
+          CreateIssueDataSchema,
           { input: mutationInput }
         )
+        const issue = data.createIssue?.issue
+        if (!issue) {
+          return yield* new GitHubGraphQLError({
+            message: "GitHub CreateIssue mutation returned no issue payload.",
+            errors: [{ message: "createIssue.issue was null" }],
+            hint: undefined
+          })
+        }
 
         yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
-        return data.createIssue.issue
+        return issue
       })
 
     const updateIssue = (
@@ -2364,16 +2313,7 @@ export const GitHubClientLive: Layer.Layer<
         const input: Record<string, unknown> = { id: issueId }
         if (patch.title !== undefined) input.title = patch.title
         if (patch.body !== undefined) input.body = patch.body
-        yield* graphql(
-          `
-          mutation($input: UpdateIssueInput!) {
-            updateIssue(input: $input) {
-              issue { id }
-            }
-          }
-        `,
-          { input }
-        )
+        yield* graphqlOperation("UpdateIssue", UpdateIssueDataSchema, { input })
         yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
       })
 
@@ -2383,20 +2323,21 @@ export const GitHubClientLive: Layer.Layer<
       body: string
     ): Effect.Effect<{ readonly id: string; readonly url: string }, GitHubClientError> =>
       Effect.gen(function* () {
-        const { data } = yield* graphql<{
-          addComment: { commentEdge: { node: { id: string; url: string } } }
-        }>(
-          `
-          mutation($input: AddCommentInput!) {
-            addComment(input: $input) {
-              commentEdge { node { id url } }
-            }
-          }
-        `,
+        const { data } = yield* graphqlOperation(
+          "AddComment",
+          AddCommentDataSchema,
           { input: { subjectId, body } }
         )
+        const node = data.addComment?.commentEdge?.node
+        if (!node) {
+          return yield* new GitHubGraphQLError({
+            message: "GitHub AddComment mutation returned no comment node.",
+            errors: [{ message: "addComment.commentEdge.node was null" }],
+            hint: undefined
+          })
+        }
         yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
-        return data.addComment.commentEdge.node
+        return node
       })
 
     const closeIssueSafely = (
@@ -2419,16 +2360,7 @@ export const GitHubClientLive: Layer.Layer<
         if (issue.state !== "CLOSED") {
           const input: Record<string, unknown> = { issueId: issue.id }
           if (options?.stateReason) input.stateReason = options.stateReason
-          yield* graphql(
-            `
-            mutation($input: CloseIssueInput!) {
-              closeIssue(input: $input) {
-                issue { id state }
-              }
-            }
-          `,
-            { input }
-          )
+          yield* graphqlOperation("CloseIssue", CloseIssueDataSchema, { input })
           closedNow = true
           yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
         }
@@ -2442,33 +2374,15 @@ export const GitHubClientLive: Layer.Layer<
       assigneeIds: ReadonlyArray<string>
     ): Effect.Effect<ReadonlyArray<string>, GitHubClientError> =>
       Effect.gen(function* () {
-        const { data } = yield* graphql<{
-          addAssigneesToAssignable?: {
-            assignable?: {
-              assignees?: { nodes?: ReadonlyArray<{ login?: string } | null> }
-            }
-          }
-        }>(
-          `
-          mutation($input: AddAssigneesToAssignableInput!) {
-            addAssigneesToAssignable(input: $input) {
-              assignable {
-                ... on Issue {
-                  assignees(first: 20) { nodes { login } }
-                }
-                ... on PullRequest {
-                  assignees(first: 20) { nodes { login } }
-                }
-              }
-            }
-          }
-        `,
+        const { data } = yield* graphqlOperation(
+          "AddAssignees",
+          AddAssigneesDataSchema,
           { input: { assignableId, assigneeIds } }
         )
         yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
-        return (data.addAssigneesToAssignable?.assignable?.assignees?.nodes ?? [])
-          .filter((n): n is { login: string } => Boolean(n?.login))
-          .map((n) => String(n.login))
+        return (data.addAssigneesToAssignable?.assignable?.assignees.nodes ?? [])
+          .filter(isNonNull)
+          .map((n) => n.login)
       })
 
     const removeAssignees = (
@@ -2477,14 +2391,9 @@ export const GitHubClientLive: Layer.Layer<
       assigneeIds: ReadonlyArray<string>
     ): Effect.Effect<void, GitHubClientError> =>
       Effect.gen(function* () {
-        yield* graphql(
-          `
-          mutation($input: RemoveAssigneesFromAssignableInput!) {
-            removeAssigneesFromAssignable(input: $input) {
-              clientMutationId
-            }
-          }
-        `,
+        yield* graphqlOperation(
+          "RemoveAssignees",
+          RemoveAssigneesDataSchema,
           { input: { assignableId, assigneeIds } }
         )
         yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
@@ -2496,15 +2405,9 @@ export const GitHubClientLive: Layer.Layer<
       childId: string
     ): Effect.Effect<void, GitHubClientError> =>
       Effect.gen(function* () {
-        yield* graphql(
-          `
-          mutation($input: AddSubIssueInput!) {
-            addSubIssue(input: $input) {
-              issue { id }
-              subIssue { id }
-            }
-          }
-        `,
+        yield* graphqlOperation(
+          "AddSubIssue",
+          AddSubIssueDataSchema,
           { input: { issueId: parentId, subIssueId: childId } }
         )
         yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
@@ -2516,14 +2419,9 @@ export const GitHubClientLive: Layer.Layer<
       childId: string
     ): Effect.Effect<void, GitHubClientError> =>
       Effect.gen(function* () {
-        yield* graphql(
-          `
-          mutation($input: RemoveSubIssueInput!) {
-            removeSubIssue(input: $input) {
-              issue { id }
-            }
-          }
-        `,
+        yield* graphqlOperation(
+          "RemoveSubIssue",
+          RemoveSubIssueDataSchema,
           { input: { issueId: parentId, subIssueId: childId } }
         )
         yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
@@ -2544,7 +2442,7 @@ export const GitHubClientLive: Layer.Layer<
                 `e${idx}: addBlockedBy(input: { issueId: ${gqStr(e.issueId)}, blockingIssueId: ${gqStr(e.blockingIssueId)} }) { issue { id } }`
             )
             .join("\n")
-          yield* graphql(`mutation {\n${mutations}\n}`)
+          yield* graphqlRaw(`mutation {\n${mutations}\n}`)
         }
         yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
       })
@@ -2555,14 +2453,9 @@ export const GitHubClientLive: Layer.Layer<
       blockingIssueId: string
     ): Effect.Effect<void, GitHubClientError> =>
       Effect.gen(function* () {
-        yield* graphql(
-          `
-          mutation($input: RemoveBlockedByInput!) {
-            removeBlockedBy(input: $input) {
-              issue { id }
-            }
-          }
-        `,
+        yield* graphqlOperation(
+          "RemoveBlockedBy",
+          RemoveBlockedByDataSchema,
           { input: { issueId, blockingIssueId } }
         )
         yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
@@ -2574,18 +2467,21 @@ export const GitHubClientLive: Layer.Layer<
       body: string
     ): Effect.Effect<{ readonly id: string; readonly url: string }, GitHubClientError> =>
       Effect.gen(function* () {
-        const { data } = yield* graphql<{ updateIssueComment: { issueComment: { id: string; url: string } } }>(
-          `
-          mutation($input: UpdateIssueCommentInput!) {
-            updateIssueComment(input: $input) {
-              issueComment { id url }
-            }
-          }
-        `,
+        const { data } = yield* graphqlOperation(
+          "UpdateIssueComment",
+          UpdateIssueCommentDataSchema,
           { input: { id: commentId, body } }
         )
+        const issueComment = data.updateIssueComment?.issueComment
+        if (!issueComment) {
+          return yield* new GitHubGraphQLError({
+            message: "GitHub UpdateIssueComment mutation returned no comment.",
+            errors: [{ message: "updateIssueComment.issueComment was null" }],
+            hint: undefined
+          })
+        }
         yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
-        return data.updateIssueComment.issueComment
+        return issueComment
       })
 
     const upsertCommentByMarker = (
@@ -2692,16 +2588,7 @@ export const GitHubClientLive: Layer.Layer<
           commented = true
           commentUrl = posted.url
         }
-        yield* graphql(
-          `
-          mutation($input: ReopenIssueInput!) {
-            reopenIssue(input: $input) {
-              issue { id state }
-            }
-          }
-        `,
-          { input: { issueId } }
-        )
+        yield* graphqlOperation("ReopenIssue", ReopenIssueDataSchema, { input: { issueId } })
         yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
         return { commented, commentUrl }
       })
@@ -2713,14 +2600,7 @@ export const GitHubClientLive: Layer.Layer<
     ): Effect.Effect<void, GitHubClientError> =>
       Effect.gen(function* () {
         if (labelIds.length === 0) return
-        yield* graphql(
-          `
-          mutation($input: AddLabelsToLabelableInput!) {
-            addLabelsToLabelable(input: $input) { clientMutationId }
-          }
-        `,
-          { input: { labelableId, labelIds } }
-        )
+        yield* graphqlOperation("AddLabels", AddLabelsDataSchema, { input: { labelableId, labelIds } })
         yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
       })
 
@@ -2731,20 +2611,13 @@ export const GitHubClientLive: Layer.Layer<
     ): Effect.Effect<void, GitHubClientError> =>
       Effect.gen(function* () {
         if (labelIds.length === 0) return
-        yield* graphql(
-          `
-          mutation($input: RemoveLabelsFromLabelableInput!) {
-            removeLabelsFromLabelable(input: $input) { clientMutationId }
-          }
-        `,
-          { input: { labelableId, labelIds } }
-        )
+        yield* graphqlOperation("RemoveLabels", RemoveLabelsDataSchema, { input: { labelableId, labelIds } })
         yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
       })
 
     const resolveUserIds = (
       logins: ReadonlyArray<string>
-    ): Effect.Effect<Readonly<Record<string, string>>, GitHubClientError> =>
+    ): Effect.Effect<{ readonly [key: string]: string }, GitHubClientError> =>
       Effect.gen(function* () {
         const result: Record<string, string> = {}
         const external: Array<string> = []
@@ -2762,19 +2635,18 @@ export const GitHubClientLive: Layer.Layer<
         if (external.length > 0) {
           const unique = [...new Set(external)]
           const fields = unique
-            .map((login, idx) => `u${idx}: user(login: ${gqStr(login)}) { id login }`)
+            .map((login, idx) => `u${idx}: user(login: ${gqStr(login)}) { ...UserNodeFields }`)
             .join("\n")
-          const { data } = yield* graphql<Record<string, any>>(
-            `query {\n${fields}\nrateLimit { remaining cost resetAt }\n}`,
-            undefined,
-            { allowPartialNotFound: true }
+          const query = assembleGraphQLDocument(
+            `query {\n${fields}\nrateLimit { ...RateLimitFields }\n}`
           )
+          const { data } = yield* graphqlRaw(query, undefined, { allowPartialNotFound: true })
           for (let i = 0; i < unique.length; i++) {
-            const u = data[`u${i}`]
-            if (u?.id && u?.login) {
-              result[String(u.login).toLowerCase()] = String(u.id)
-              result[unique[i]!.toLowerCase()] = String(u.id)
-            }
+            const rawUser = data[`u${i}`]
+            if (rawUser === null || rawUser === undefined) continue
+            const u = yield* decodeGraphQLData(UserNodeFieldsSchema, rawUser, "ResolveUserIds")
+            result[u.login.toLowerCase()] = u.id
+            result[unique[i]!.toLowerCase()] = u.id
           }
         }
         return result
@@ -2799,61 +2671,16 @@ export const GitHubClientLive: Layer.Layer<
           let headOid: string | null = null
           let rollupState: string | null = null
           let totalCount: number | undefined
-          let serverCounts:
-            | {
-                readonly checkRunCountsByState?: ReadonlyArray<RawStateCount>
-                readonly statusContextCountsByState?: ReadonlyArray<RawStateCount>
-              }
-            | undefined
+          let serverCounts: ServerCheckCounts | undefined
           const allChecks: Array<CheckItem> = []
           let pages = 0
 
           while (hasNext && pages < 10) {
             pages++
             const afterArg: string | null = cursor
-            const res: { readonly data: { repository: any } } = yield* graphql<{ repository: any }>(
-              `
-              query($owner: String!, $name: String!, $num: Int!, $after: String) {
-                repository(owner: $owner, name: $name) {
-                  pullRequest(number: $num) {
-                    number
-                    title
-                    url
-                    commits(last: 1) {
-                      nodes {
-                        commit {
-                          oid
-                          statusCheckRollup {
-                            state
-                            contexts(first: 100, after: $after) {
-                              totalCount
-                              checkRunCountsByState { state count }
-                              statusContextCountsByState { state count }
-                              pageInfo { hasNextPage endCursor }
-                              nodes {
-                                __typename
-                                ... on CheckRun {
-                                  name status conclusion detailsUrl startedAt completedAt
-                                  checkSuite {
-                                    workflowRun {
-                                      event
-                                      runNumber
-                                      workflow { name }
-                                    }
-                                  }
-                                }
-                                ... on StatusContext { context state description targetUrl }
-                              }
-                            }
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-                rateLimit { remaining cost resetAt }
-              }
-            `,
+            const res: { readonly data: GetPRChecksData } = yield* graphqlOperation(
+              "GetPRChecks",
+              GetPRChecksDataSchema,
               { owner: repo.owner, name: repo.name, num: prNumber, after: afterArg }
             )
 
@@ -2864,26 +2691,26 @@ export const GitHubClientLive: Layer.Layer<
                 hint: "Verify the pull request number exists."
               })
             }
-            title = String(pr.title ?? "")
-            url = String(pr.url ?? "")
-            const commit = pr.commits?.nodes?.[0]?.commit
-            headOid = commit?.oid ? String(commit.oid) : null
+            title = pr.title
+            url = pr.url
+            const commit = pr.commits.nodes?.[0]?.commit
+            headOid = commit?.oid ?? null
             const rollup = commit?.statusCheckRollup
             if (!rollup) {
               return { number: prNumber, title, url, headOid, rollup: null }
             }
-            rollupState = rollup.state ? String(rollup.state) : null
+            rollupState = rollup.state
             const ctx = rollup.contexts
-            if (typeof ctx?.totalCount === "number") totalCount = ctx.totalCount
-            if (ctx?.checkRunCountsByState || ctx?.statusContextCountsByState) {
-              serverCounts = {
-                checkRunCountsByState: ctx.checkRunCountsByState,
-                statusContextCountsByState: ctx.statusContextCountsByState
-              }
+            totalCount = ctx.totalCount
+            if (ctx.checkRunCountsByState || ctx.statusContextCountsByState) {
+              serverCounts = toServerCheckCounts(
+                ctx.checkRunCountsByState,
+                ctx.statusContextCountsByState
+              )
             }
-            allChecks.push(...parseCheckContextNodes(ctx?.nodes ?? []))
-            hasNext = Boolean(ctx?.pageInfo?.hasNextPage)
-            cursor = ctx?.pageInfo?.endCursor ? String(ctx.pageInfo.endCursor) : null
+            allChecks.push(...parseCheckContextNodes(ctx.nodes ?? []))
+            hasNext = ctx.pageInfo.hasNextPage
+            cursor = ctx.pageInfo.endCursor
           }
 
           return {
@@ -2916,73 +2743,39 @@ export const GitHubClientLive: Layer.Layer<
           let oid: string | null = null
           let rollupState: string | null = null
           let totalCount: number | undefined
-          let serverCounts:
-            | {
-                readonly checkRunCountsByState?: ReadonlyArray<RawStateCount>
-                readonly statusContextCountsByState?: ReadonlyArray<RawStateCount>
-              }
-            | undefined
+          let serverCounts: ServerCheckCounts | undefined
           const allChecks: Array<CheckItem> = []
           let pages = 0
 
           while (hasNext && pages < 5) {
             pages++
             const afterArg: string | null = cursor
-            const res: { readonly data: { repository: any } } = yield* graphql<{ repository: any }>(
-              `
-              query($owner: String!, $name: String!, $ref: String!, $after: String) {
-                repository(owner: $owner, name: $name) {
-                  ref(qualifiedName: $ref) {
-                    target {
-                      ... on Commit {
-                        oid
-                        statusCheckRollup {
-                          state
-                          contexts(first: 100, after: $after) {
-                            totalCount
-                            checkRunCountsByState { state count }
-                            statusContextCountsByState { state count }
-                            pageInfo { hasNextPage endCursor }
-                            nodes {
-                              __typename
-                              ... on CheckRun {
-                                name status conclusion detailsUrl startedAt completedAt
-                                checkSuite { workflowRun { event runNumber workflow { name } } }
-                              }
-                              ... on StatusContext { context state description targetUrl }
-                            }
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-                rateLimit { remaining cost resetAt }
-              }
-            `,
+            const res: { readonly data: GetBranchChecksData } = yield* graphqlOperation(
+              "GetBranchChecks",
+              GetBranchChecksDataSchema,
               { owner: repo.owner, name: repo.name, ref: `refs/heads/${branchName}`, after: afterArg }
             )
             const target = res.data.repository?.ref?.target
-            if (!target) {
+            if (!target || target.__typename !== "Commit") {
               return { branch: branchName, oid: null, rollup: null }
             }
-            oid = target.oid ? String(target.oid) : null
+            oid = target.oid
             const rollup = target.statusCheckRollup
             if (!rollup) {
               return { branch: branchName, oid, rollup: null }
             }
-            rollupState = rollup.state ? String(rollup.state) : null
+            rollupState = rollup.state
             const ctx = rollup.contexts
-            if (typeof ctx?.totalCount === "number") totalCount = ctx.totalCount
-            if (ctx?.checkRunCountsByState || ctx?.statusContextCountsByState) {
-              serverCounts = {
-                checkRunCountsByState: ctx.checkRunCountsByState,
-                statusContextCountsByState: ctx.statusContextCountsByState
-              }
+            totalCount = ctx.totalCount
+            if (ctx.checkRunCountsByState || ctx.statusContextCountsByState) {
+              serverCounts = toServerCheckCounts(
+                ctx.checkRunCountsByState,
+                ctx.statusContextCountsByState
+              )
             }
-            allChecks.push(...parseCheckContextNodes(ctx?.nodes ?? []))
-            hasNext = Boolean(ctx?.pageInfo?.hasNextPage)
-            cursor = ctx?.pageInfo?.endCursor ? String(ctx.pageInfo.endCursor) : null
+            allChecks.push(...parseCheckContextNodes(ctx.nodes ?? []))
+            hasNext = ctx.pageInfo.hasNextPage
+            cursor = ctx.pageInfo.endCursor
           }
 
           return {
@@ -3015,22 +2808,9 @@ export const GitHubClientLive: Layer.Layer<
           while (hasNext && pages < 30) {
             pages++
             const afterArg: string | null = cursor
-            const res: { readonly data: { repository: any } } = yield* graphql<{ repository: any }>(
-              `
-              query($owner: String!, $name: String!, $num: Int!, $after: String) {
-                repository(owner: $owner, name: $name) {
-                  pullRequest(number: $num) {
-                    title
-                    files(first: 100, after: $after) {
-                      totalCount
-                      pageInfo { hasNextPage endCursor }
-                      nodes { path additions deletions changeType }
-                    }
-                  }
-                }
-                rateLimit { remaining cost resetAt }
-              }
-            `,
+            const res: { readonly data: GetPRFilesData } = yield* graphqlOperation(
+              "GetPRFiles",
+              GetPRFilesDataSchema,
               { owner: repo.owner, name: repo.name, num: prNumber, after: afterArg }
             )
             const pr = res.data.repository?.pullRequest
@@ -3040,20 +2820,19 @@ export const GitHubClientLive: Layer.Layer<
                 hint: "Verify the pull request number exists."
               })
             }
-            title = String(pr.title ?? "")
+            title = pr.title
             const conn = pr.files
-            totalCount = Number(conn?.totalCount ?? 0)
-            for (const f of conn?.nodes ?? []) {
-              if (!f) continue
+            totalCount = conn?.totalCount ?? 0
+            for (const f of (conn?.nodes ?? []).filter(isNonNull)) {
               files.push({
-                path: String(f.path ?? ""),
-                additions: Number(f.additions ?? 0),
-                deletions: Number(f.deletions ?? 0),
-                changeType: String(f.changeType ?? "MODIFIED")
+                path: f.path,
+                additions: f.additions,
+                deletions: f.deletions,
+                changeType: f.changeType
               })
             }
-            hasNext = Boolean(conn?.pageInfo?.hasNextPage)
-            cursor = conn?.pageInfo?.endCursor ? String(conn.pageInfo.endCursor) : null
+            hasNext = conn?.pageInfo.hasNextPage ?? false
+            cursor = conn?.pageInfo.endCursor ?? null
           }
 
           return { number: prNumber, title, totalCount, truncated: files.length < totalCount, files }
@@ -3082,32 +2861,9 @@ export const GitHubClientLive: Layer.Layer<
           while (hasNext && pages < 10) {
             pages++
             const afterArg: string | null = cursor
-            const res: { readonly data: { repository: any } } = yield* graphql<{ repository: any }>(
-              `
-              query($owner: String!, $name: String!, $num: Int!, $after: String) {
-                repository(owner: $owner, name: $name) {
-                  pullRequest(number: $num) {
-                    title
-                    commits(first: 100, after: $after) {
-                      totalCount
-                      pageInfo { hasNextPage endCursor }
-                      nodes {
-                        commit {
-                          oid
-                          abbreviatedOid
-                          message
-                          authoredDate
-                          committedDate
-                          author { name user { login } }
-                          statusCheckRollup { state }
-                        }
-                      }
-                    }
-                  }
-                }
-                rateLimit { remaining cost resetAt }
-              }
-            `,
+            const res: { readonly data: GetPRCommitsData } = yield* graphqlOperation(
+              "GetPRCommits",
+              GetPRCommitsDataSchema,
               { owner: repo.owner, name: repo.name, num: prNumber, after: afterArg }
             )
             const pr = res.data.repository?.pullRequest
@@ -3117,30 +2873,29 @@ export const GitHubClientLive: Layer.Layer<
                 hint: "Verify the pull request number exists."
               })
             }
-            title = String(pr.title ?? "")
+            title = pr.title
             const conn = pr.commits
-            totalCount = Number(conn?.totalCount ?? 0)
-            for (const n of conn?.nodes ?? []) {
-              const c = n?.commit
-              if (!c) continue
-              const fullMsg = String(c.message ?? "").replace(/\r\n/g, "\n")
+            totalCount = conn.totalCount
+            for (const n of (conn.nodes ?? []).filter(isNonNull)) {
+              const c = n.commit
+              const fullMsg = c.message.replace(/\r\n/g, "\n")
               const nl = fullMsg.indexOf("\n")
               const subject = (nl === -1 ? fullMsg : fullMsg.slice(0, nl)).trim()
               const body = nl === -1 ? "" : fullMsg.slice(nl + 1).trim()
               commits.push({
-                oid: String(c.oid ?? ""),
-                abbreviatedOid: String(c.abbreviatedOid ?? String(c.oid ?? "").slice(0, 7)),
+                oid: c.oid,
+                abbreviatedOid: c.abbreviatedOid || c.oid.slice(0, 7),
                 subject,
                 messageHeadline: subject,
                 body,
-                authoredDate: String(c.authoredDate ?? ""),
-                committedDate: String(c.committedDate ?? c.authoredDate ?? ""),
-                author: String(c.author?.user?.login ?? c.author?.name ?? "unknown"),
-                checksState: c.statusCheckRollup?.state ? String(c.statusCheckRollup.state) : null
+                authoredDate: c.authoredDate,
+                committedDate: c.committedDate || c.authoredDate,
+                author: c.author?.user?.login ?? c.author?.name ?? "unknown",
+                checksState: c.statusCheckRollup?.state ?? null
               })
             }
-            hasNext = Boolean(conn?.pageInfo?.hasNextPage)
-            cursor = conn?.pageInfo?.endCursor ? String(conn.pageInfo.endCursor) : null
+            hasNext = conn.pageInfo.hasNextPage
+            cursor = conn.pageInfo.endCursor
           }
 
           const truncated = commits.length < totalCount
@@ -3162,22 +2917,24 @@ export const GitHubClientLive: Layer.Layer<
           const text = yield* restText(
             `/repos/${repo.owner}/${repo.name}/pulls/${prNumber}/files?per_page=100&page=${page}`
           )
-          let files: ReadonlyArray<any>
+          let parsedJson: unknown
           try {
-            files = JSON.parse(text) as ReadonlyArray<any>
+            parsedJson = JSON.parse(text)
           } catch {
             break
           }
-          if (!Array.isArray(files) || files.length === 0) break
+          const decoded = Schema.decodeUnknownOption(RestPRFilesSchema)(parsedJson)
+          if (Option.isNone(decoded) || decoded.value.length === 0) break
+          const files = decoded.value
           for (const f of files) {
-            const filename = String(f.filename ?? "")
-            const prevName = String(f.previous_filename ?? filename)
-            const patch = typeof f.patch === "string" ? f.patch : null
+            const filename = f.filename ?? ""
+            const prevName = f.previous_filename ?? filename
+            const patch = f.patch ?? null
             const header = `diff --git a/${prevName} b/${filename}\n--- a/${prevName}\n+++ b/${filename}`
             chunks.push(
               patch
                 ? `${header}\n${patch}`
-                : `${header}\n@@ (patch omitted by GitHub REST API — binary or >file limit; status=${f.status}, +${f.additions}/-${f.deletions}) @@`
+                : `${header}\n@@ (patch omitted by GitHub REST API — binary or >file limit; status=${f.status ?? "unknown"}, +${f.additions ?? 0}/-${f.deletions ?? 0}) @@`
             )
           }
           if (files.length < 100) break
@@ -3228,33 +2985,45 @@ export const GitHubClientLive: Layer.Layer<
       jobId: number
     ): Effect.Effect<JobDetail, GitHubClientError> =>
       Effect.gen(function* () {
-        const text = yield* restText(`/repos/${repo.owner}/${repo.name}/actions/jobs/${jobId}`)
-        let raw: any
+        const endpoint = `/repos/${repo.owner}/${repo.name}/actions/jobs/${jobId}`
+        const text = yield* restText(endpoint)
+        let parsedJson: unknown
         try {
-          raw = JSON.parse(text)
+          parsedJson = JSON.parse(text)
         } catch {
           return yield* new GitHubHttpError({
             message: "Invalid JSON returned from Actions job endpoint.",
             status: 200,
-            endpoint: `/repos/${repo.owner}/${repo.name}/actions/jobs/${jobId}`,
+            endpoint,
             retryable: false,
             body: text.slice(0, 200)
           })
         }
+        const raw = yield* Schema.decodeUnknownEffect(RestJobDetailSchema)(parsedJson).pipe(
+          Effect.mapError((err) =>
+            new GitHubHttpError({
+              message: `Unexpected Actions job JSON payload: ${err.message}`,
+              status: 200,
+              endpoint,
+              retryable: false,
+              body: text.slice(0, 200)
+            })
+          )
+        )
         return {
-          id: Number(raw.id ?? jobId),
-          runId: typeof raw.run_id === "number" ? raw.run_id : null,
-          name: String(raw.name ?? ""),
-          status: String(raw.status ?? ""),
-          conclusion: raw.conclusion ? String(raw.conclusion) : null,
-          startedAt: raw.started_at ? String(raw.started_at) : null,
-          completedAt: raw.completed_at ? String(raw.completed_at) : null,
-          url: raw.html_url ? String(raw.html_url) : null,
-          steps: (raw.steps ?? []).filter(Boolean).map((s: any) => ({
-            number: Number(s.number ?? 0),
-            name: String(s.name ?? ""),
-            status: String(s.status ?? ""),
-            conclusion: s.conclusion ? String(s.conclusion) : null
+          id: raw.id ?? jobId,
+          runId: raw.run_id ?? null,
+          name: raw.name ?? "",
+          status: raw.status ?? "",
+          conclusion: raw.conclusion ?? null,
+          startedAt: raw.started_at ?? null,
+          completedAt: raw.completed_at ?? null,
+          url: raw.html_url ?? null,
+          steps: (raw.steps ?? []).filter(isNonNull).map((s) => ({
+            number: s.number ?? 0,
+            name: s.name ?? "",
+            status: s.status ?? "",
+            conclusion: s.conclusion ?? null
           }))
         }
       })
@@ -3271,14 +3040,9 @@ export const GitHubClientLive: Layer.Layer<
     ): Effect.Effect<CreatedPRResult, GitHubClientError> =>
       Effect.gen(function* () {
         const meta = yield* getRepoMeta(repo, 60)
-        const { data } = yield* graphql<{ createPullRequest: { pullRequest: CreatedPRResult } }>(
-          `
-          mutation($input: CreatePullRequestInput!) {
-            createPullRequest(input: $input) {
-              pullRequest { id number title url isDraft }
-            }
-          }
-        `,
+        const { data } = yield* graphqlOperation(
+          "CreatePullRequest",
+          CreatePullRequestDataSchema,
           {
             input: {
               repositoryId: meta.id,
@@ -3290,7 +3054,14 @@ export const GitHubClientLive: Layer.Layer<
             }
           }
         )
-        const pr = data.createPullRequest.pullRequest
+        const pr = data.createPullRequest?.pullRequest
+        if (!pr) {
+          return yield* new GitHubGraphQLError({
+            message: "GitHub CreatePullRequest mutation returned no pull request.",
+            errors: [{ message: "createPullRequest.pullRequest was null" }],
+            hint: undefined
+          })
+        }
         if (input.labelNames && input.labelNames.length > 0) {
           const freshMeta = yield* getRepoMeta(repo, 0)
           const labelIds = input.labelNames
@@ -3314,14 +3085,7 @@ export const GitHubClientLive: Layer.Layer<
         if (patch.title !== undefined) input.title = patch.title
         if (patch.body !== undefined) input.body = patch.body
         if (patch.baseRefName !== undefined) input.baseRefName = patch.baseRefName
-        yield* graphql(
-          `
-          mutation($input: UpdatePullRequestInput!) {
-            updatePullRequest(input: $input) { pullRequest { id } }
-          }
-        `,
-          { input }
-        )
+        yield* graphqlOperation("UpdatePullRequest", UpdatePullRequestDataSchema, { input })
         yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
       })
 
@@ -3332,21 +3096,15 @@ export const GitHubClientLive: Layer.Layer<
     ): Effect.Effect<void, GitHubClientError> =>
       Effect.gen(function* () {
         if (draft) {
-          yield* graphql(
-            `
-            mutation($input: ConvertPullRequestToDraftInput!) {
-              convertPullRequestToDraft(input: $input) { pullRequest { id isDraft } }
-            }
-          `,
+          yield* graphqlOperation(
+            "ConvertPullRequestToDraft",
+            ConvertPullRequestToDraftDataSchema,
             { input: { pullRequestId: prId } }
           )
         } else {
-          yield* graphql(
-            `
-            mutation($input: MarkPullRequestReadyForReviewInput!) {
-              markPullRequestReadyForReview(input: $input) { pullRequest { id isDraft } }
-            }
-          `,
+          yield* graphqlOperation(
+            "MarkPullRequestReadyForReview",
+            MarkPullRequestReadyForReviewDataSchema,
             { input: { pullRequestId: prId } }
           )
         }
@@ -3364,20 +3122,21 @@ export const GitHubClientLive: Layer.Layer<
           event: input.event
         }
         if (input.body !== undefined) payload.body = input.body
-        const { data } = yield* graphql<{
-          addPullRequestReview: { pullRequestReview: { id: string; state: string; url: string } }
-        }>(
-          `
-          mutation($input: AddPullRequestReviewInput!) {
-            addPullRequestReview(input: $input) {
-              pullRequestReview { id state url }
-            }
-          }
-        `,
+        const { data } = yield* graphqlOperation(
+          "AddPullRequestReview",
+          AddPullRequestReviewDataSchema,
           { input: payload }
         )
+        const review = data.addPullRequestReview?.pullRequestReview
+        if (!review) {
+          return yield* new GitHubGraphQLError({
+            message: "GitHub AddPullRequestReview mutation returned no review.",
+            errors: [{ message: "addPullRequestReview.pullRequestReview was null" }],
+            hint: undefined
+          })
+        }
         yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
-        return data.addPullRequestReview.pullRequestReview
+        return review
       })
 
     const setReviewThreadResolved = (
@@ -3387,31 +3146,37 @@ export const GitHubClientLive: Layer.Layer<
     ): Effect.Effect<{ readonly id: string; readonly isResolved: boolean }, GitHubClientError> =>
       Effect.gen(function* () {
         if (resolved) {
-          const { data } = yield* graphql<{
-            resolveReviewThread: { thread: { id: string; isResolved: boolean } }
-          }>(
-            `
-            mutation($input: ResolveReviewThreadInput!) {
-              resolveReviewThread(input: $input) { thread { id isResolved } }
-            }
-          `,
+          const { data } = yield* graphqlOperation(
+            "ResolveReviewThread",
+            ResolveReviewThreadDataSchema,
             { input: { threadId } }
           )
-          yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
-          return data.resolveReviewThread.thread
-        }
-        const { data } = yield* graphql<{
-          unresolveReviewThread: { thread: { id: string; isResolved: boolean } }
-        }>(
-          `
-          mutation($input: UnresolveReviewThreadInput!) {
-            unresolveReviewThread(input: $input) { thread { id isResolved } }
+          const thread = data.resolveReviewThread?.thread
+          if (!thread) {
+            return yield* new GitHubGraphQLError({
+              message: "GitHub ResolveReviewThread mutation returned no thread.",
+              errors: [{ message: "resolveReviewThread.thread was null" }],
+              hint: undefined
+            })
           }
-        `,
+          yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
+          return thread
+        }
+        const { data } = yield* graphqlOperation(
+          "UnresolveReviewThread",
+          UnresolveReviewThreadDataSchema,
           { input: { threadId } }
         )
+        const thread = data.unresolveReviewThread?.thread
+        if (!thread) {
+          return yield* new GitHubGraphQLError({
+            message: "GitHub UnresolveReviewThread mutation returned no thread.",
+            errors: [{ message: "unresolveReviewThread.thread was null" }],
+            hint: undefined
+          })
+        }
         yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
-        return data.unresolveReviewThread.thread
+        return thread
       })
 
     return {

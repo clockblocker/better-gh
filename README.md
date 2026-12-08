@@ -114,13 +114,17 @@ bgh guide --wayfinder-doc
   - `effect/cli` (`Command`, `Flag`, `Argument`, `Command.withSharedFlags`, `CliOutput.layerPresenter`) for typed npm-style shared flags and concise agent-friendly parse errors.
   - `Context.Service` + `Layer` DI for `AuthService`, `RepoResolver`, `CacheStore` (`bun:sqlite`), `GitHubClient` (`effect/http` + `Schedule.exponential` + `Schedule.jittered` retries + `Ref` telemetry), and `WayfinderService`.
   - `Data.TaggedError` error algebra (`src/errors.ts`) with actionable recovery hints and stable JSON stdout.
-  - `Schema` validation for declarative `map chart` and `map resolve-batch` plans with pre-flight 3-color DFS cycle detection.
+  - **GraphQL SSOT + Effect v4 Schema codegen**: [`src/graphql/operations.ts`](src/graphql/operations.ts) is the single source of truth for all GitHub GraphQL fragments & operations (executed directly by `GitHubClient` via `getOperationDocument` / `assembleGraphQLDocument`, validated against `schema/github.docs.graphql`, and compiled to zero-runtime-`graphql` Effect v4 Schemas in `src/generated/github-schemas.ts`).
+  - `Schema` validation for declarative `map chart`, `map resolve-batch`, and `sync` plans with pre-flight 3-color DFS cycle detection.
 
 ## Development & Verification
 
 ```bash
-bun run typecheck   # TypeScript 7 strict check
-bun test            # 43 hermetic unit, integration (mock HttpClient + :memory: SQLite), and CLI E2E tests (240 assertions)
-bun run build       # Compile standalone native binary to dist/bgh
-bun run bench       # Live benchmark against gh CLI
+bun run schema:pull     # Refresh official GitHub GraphQL SDL into schema/github.docs.graphql
+bun run schema:codegen  # Validate src/graphql/operations.ts & regenerate src/generated/github-schemas.ts
+bun run schema:check    # Verify zero schema/codegen drift and zero deprecated GraphQL fields
+bun run typecheck       # TypeScript 7 strict check (Windows-safe via bun)
+bun test                # Hermetic unit, schema/type-budget, integration, and CLI E2E tests
+bun run build           # Compile standalone native binary to dist/bgh (0 graphql runtime deps)
+bun run bench           # Live benchmark against gh CLI
 ```
