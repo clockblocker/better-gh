@@ -4,6 +4,7 @@ import { HttpClient, HttpClientResponse } from "effect/http"
 import { makeStaticAuthLayer } from "../src/services/Auth.ts"
 import { CacheStore, makeSqliteCacheLayer } from "../src/services/CacheStore.ts"
 import {
+  buildChecksRollup,
   GitHubClient,
   GitHubClientLive,
   isCheckCancelled,
@@ -12,6 +13,7 @@ import {
   isCheckPending,
   isCheckQueued
 } from "../src/services/GitHubClient.ts"
+import { extractErrorSignature } from "../src/cli/commands/job.ts"
 import { makeMockRepoResolverLayer, RepoResolver } from "../src/services/RepoResolver.ts"
 import { WayfinderService, WayfinderServiceLive } from "../src/services/WayfinderService.ts"
 
@@ -77,7 +79,9 @@ const makeTestLayer = (handler: MockHandler, remotes?: { origin?: { owner: strin
   const cacheLayer = makeSqliteCacheLayer(":memory:").pipe(Layer.orDie)
   const base = Layer.mergeAll(httpLayer, makeStaticAuthLayer("test-token"), cacheLayer, repoLayer)
   const ghLayer = GitHubClientLive.pipe(Layer.provide(base))
-  const wfLayer = WayfinderServiceLive.pipe(Layer.provide(Layer.merge(ghLayer, repoLayer)))
+  const wfLayer = WayfinderServiceLive.pipe(
+    Layer.provide(Layer.mergeAll(ghLayer, repoLayer, cacheLayer))
+  )
   const fullLayer = Layer.mergeAll(base, ghLayer, wfLayer)
 
   return { fullLayer, calls }
@@ -947,5 +951,121 @@ describe("Effect services integration (mocked HttpClient + in-memory SQLite)", (
     expect(res.commits[0]?.subject).toBe(longSubject)
     expect(res.commits[0]?.body).toContain("compile-time rationale")
     expect(res.commits[0]?.committedDate).toBe("2026-12-01T12:00:00Z")
+  })
+
+  test("honors Retry-After header on HTTP 403 secondary rate limit and succeeds on retry", async () => {
+    let attempts = 0
+    const { fullLayer } = makeTestLayer(() => {
+      attempts++
+      if (attempts === 1) {
+        return {
+          status: 403,
+          headers: { "retry-after": "1" },
+          json: { message: "You have exceeded a secondary rate limit." }
+        }
+      }
+      return {
+        json: {
+          data: {
+            viewer: { id: "U_ME", login: "clockblocker" },
+            rateLimit: { remaining: 4999, cost: 1, resetAt: "2026-12-08T00:00:00Z" }
+          }
+        }
+      }
+    })
+
+    const t0 = performance.now()
+    const viewer = await Effect.runPromise(
+      Effect.gen(function* () {
+        const gh = yield* GitHubClient
+        return yield* gh.getViewer
+      }).pipe(Effect.provide(fullLayer))
+    )
+    const elapsedMs = performance.now() - t0
+    expect(viewer.login).toBe("clockblocker")
+    expect(attempts).toBe(2)
+    expect(elapsedMs).toBeGreaterThanOrEqual(950)
+  })
+
+  test("buildChecksRollup uses server-aggregated countsByState and extractErrorSignature normalizes paths & line numbers", () => {
+    const rollup = buildChecksRollup("FAILURE", [], 352, {
+      checkRunCountsByState: [
+        { state: "SUCCESS", count: 2 },
+        { state: "CANCELLED", count: 350 },
+        { state: "FAILURE", count: 0 }
+      ],
+      statusContextCountsByState: []
+    })
+    expect(rollup.total).toBe(352)
+    expect(rollup.passed).toBe(2)
+    expect(rollup.failed).toBe(0)
+    expect(rollup.cancelled).toBe(350)
+
+    const sigA = extractErrorSignature(
+      "2026-12-08T10:00:00.000Z /home/runner/work/reflect-cpp/reflect-cpp/include/rfl/Literal.hpp:427:31: error: cannot take address of consteval function 'foo'"
+    )
+    const sigB = extractErrorSignature(
+      "2026-12-08T10:01:00.000Z /Users/runner/work/reflect-cpp/reflect-cpp/include/rfl/Literal.hpp:408:12: error: cannot take address of consteval function 'foo'"
+    )
+    expect(sigA).toBe(sigB)
+    expect(sigA).toContain("include/rfl/Literal.hpp: error: cannot take address of consteval function 'foo'")
+  })
+
+  test("CacheStore atomic claim leases prevent local collisions & WayfinderService.claim backs off on multi-identity race", async () => {
+    let removedCalled = false
+    const { fullLayer } = makeTestLayer((body) => {
+      if (/\bviewer\s*\{/.test(body.query)) {
+        return { json: { data: { viewer: { id: "U_AGENT2", login: "agent-2" } } } }
+      }
+      if (body.query.includes("issueOrPullRequest(number: 276)")) {
+        return {
+          json: {
+            data: {
+              r0: { i0: rawIssueNode(276, { assignees: { nodes: [] } }) }
+            }
+          }
+        }
+      }
+      if (body.query.includes("addAssigneesToAssignable")) {
+        // Simulate agent-1 arriving first right before agent-2
+        return {
+          json: {
+            data: {
+              addAssigneesToAssignable: {
+                assignable: { assignees: { nodes: [{ login: "agent-1" }, { login: "agent-2" }] } }
+              }
+            }
+          }
+        }
+      }
+      if (body.query.includes("removeAssigneesFromAssignable")) {
+        removedCalled = true
+        return { json: { data: { removeAssigneesFromAssignable: { clientMutationId: null } } } }
+      }
+      return { json: { data: {} } }
+    })
+
+    // Atomic local lease: first owner wins, second owner blocked until release
+    const [lease1, lease2, lease3] = await Effect.runPromise(
+      Effect.gen(function* () {
+        const cache = yield* CacheStore
+        const a = yield* cache.tryAcquireClaimLease("clockblocker/reflect-cpp#276", "owner-A", 60_000)
+        const b = yield* cache.tryAcquireClaimLease("clockblocker/reflect-cpp#276", "owner-B", 60_000)
+        yield* cache.releaseClaimLease("clockblocker/reflect-cpp#276", "owner-A")
+        const c = yield* cache.tryAcquireClaimLease("clockblocker/reflect-cpp#276", "owner-B", 60_000)
+        return [a, b, c] as const
+      }).pipe(Effect.provide(fullLayer))
+    )
+    expect([lease1, lease2, lease3]).toEqual([true, false, true])
+
+    // Multi-identity race: agent-2 detects agent-1 won first, calls removeAssignees, fails with ALREADY_CLAIMED
+    const claimExit = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const wf = yield* WayfinderService
+        return yield* wf.claim({ owner: "clockblocker", name: "reflect-cpp" }, 276, { allowExternal: true })
+      }).pipe(Effect.provide(fullLayer))
+    )
+    expect(claimExit._tag).toBe("Failure")
+    expect(removedCalled).toBe(true)
   })
 })

@@ -92,6 +92,200 @@ beforeAll(() => {
             }
           })
         }
+        if (query.includes("pullRequests(first:")) {
+          return Response.json({
+            data: {
+              repository: {
+                pullRequests: {
+                  totalCount: 3,
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [
+                    {
+                      id: "PR_301",
+                      databaseId: 301,
+                      number: 301,
+                      title: "Fix A",
+                      state: "OPEN",
+                      isDraft: false,
+                      url: "https://github.com/clockblocker/reflect-cpp/pull/301",
+                      author: { login: "clockblocker" },
+                      labels: { nodes: [] },
+                      assignees: { nodes: [] },
+                      headRefName: "fix-a",
+                      baseRefName: "main",
+                      mergeable: "MERGEABLE",
+                      mergeStateStatus: "CLEAN",
+                      reviewDecision: null,
+                      additions: 10,
+                      deletions: 2,
+                      changedFiles: 1,
+                      createdAt: "2026-12-01T00:00:00Z",
+                      updatedAt: "2026-12-07T00:00:00Z",
+                      mergedAt: null,
+                      comments: { totalCount: 0 },
+                      reviews: { totalCount: 0 },
+                      reviewThreads: { totalCount: 0, nodes: [] },
+                      reviewRequests: { totalCount: 0, nodes: [] },
+                      commits: {
+                        nodes: [
+                          {
+                            commit: {
+                              oid: "aaa1111",
+                              statusCheckRollup: {
+                                state: "FAILURE",
+                                contexts: {
+                                  totalCount: 10,
+                                  checkRunCountsByState: [
+                                    { state: "FAILURE", count: 1 },
+                                    { state: "SUCCESS", count: 9 }
+                                  ],
+                                  statusContextCountsByState: []
+                                }
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      id: "PR_302",
+                      databaseId: 302,
+                      number: 302,
+                      title: "Cancelled false alarm PR",
+                      state: "OPEN",
+                      isDraft: false,
+                      url: "https://github.com/clockblocker/reflect-cpp/pull/302",
+                      author: { login: "clockblocker" },
+                      labels: { nodes: [] },
+                      assignees: { nodes: [] },
+                      headRefName: "fix-b",
+                      baseRefName: "main",
+                      mergeable: "MERGEABLE",
+                      mergeStateStatus: "CLEAN",
+                      reviewDecision: null,
+                      additions: 5,
+                      deletions: 1,
+                      changedFiles: 1,
+                      createdAt: "2026-12-01T00:00:00Z",
+                      updatedAt: "2026-12-07T00:00:00Z",
+                      mergedAt: null,
+                      comments: { totalCount: 0 },
+                      reviews: { totalCount: 0 },
+                      reviewThreads: { totalCount: 0, nodes: [] },
+                      reviewRequests: { totalCount: 0, nodes: [] },
+                      commits: {
+                        nodes: [
+                          {
+                            commit: {
+                              oid: "bbb2222",
+                              statusCheckRollup: {
+                                state: "FAILURE",
+                                contexts: {
+                                  totalCount: 10,
+                                  checkRunCountsByState: [
+                                    { state: "CANCELLED", count: 9 },
+                                    { state: "SUCCESS", count: 1 },
+                                    { state: "FAILURE", count: 0 }
+                                  ],
+                                  statusContextCountsByState: []
+                                }
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      id: "PR_303",
+                      databaseId: 303,
+                      number: 303,
+                      title: "Green ready PR",
+                      state: "OPEN",
+                      isDraft: false,
+                      url: "https://github.com/clockblocker/reflect-cpp/pull/303",
+                      author: { login: "clockblocker" },
+                      labels: { nodes: [] },
+                      assignees: { nodes: [] },
+                      headRefName: "fix-c",
+                      baseRefName: "main",
+                      mergeable: "MERGEABLE",
+                      mergeStateStatus: "CLEAN",
+                      reviewDecision: null,
+                      additions: 8,
+                      deletions: 0,
+                      changedFiles: 1,
+                      createdAt: "2026-12-01T00:00:00Z",
+                      updatedAt: "2026-12-07T00:00:00Z",
+                      mergedAt: null,
+                      comments: { totalCount: 0 },
+                      reviews: { totalCount: 0 },
+                      reviewThreads: { totalCount: 0, nodes: [] },
+                      reviewRequests: { totalCount: 0, nodes: [] },
+                      commits: {
+                        nodes: [
+                          {
+                            commit: {
+                              oid: "ccc3333",
+                              statusCheckRollup: {
+                                state: "SUCCESS",
+                                contexts: {
+                                  totalCount: 10,
+                                  checkRunCountsByState: [{ state: "SUCCESS", count: 10 }],
+                                  statusContextCountsByState: []
+                                }
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              rateLimit: { remaining: 4996, cost: 1, resetAt: "2026-12-08T00:00:00Z" }
+            }
+          })
+        }
+        if (query.includes("pullRequest(number: $num)") && query.includes("statusCheckRollup")) {
+          return Response.json({
+            data: {
+              repository: {
+                pullRequest: {
+                  number: 301,
+                  title: "Fix A",
+                  url: "https://github.com/clockblocker/reflect-cpp/pull/301",
+                  commits: {
+                    nodes: [
+                      {
+                        commit: {
+                          oid: "aaa1111",
+                          statusCheckRollup: {
+                            state: "FAILURE",
+                            contexts: {
+                              totalCount: 1,
+                              pageInfo: { hasNextPage: false, endCursor: null },
+                              nodes: [
+                                {
+                                  __typename: "CheckRun",
+                                  name: "macos-15 (tests)",
+                                  status: "COMPLETED",
+                                  conclusion: "FAILURE",
+                                  detailsUrl: "https://github.com/clockblocker/reflect-cpp/actions/runs/999/job/12345",
+                                  checkSuite: { workflowRun: { event: "pull_request", runNumber: 1, workflow: { name: "macos" } } }
+                                }
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              rateLimit: { remaining: 4995, cost: 1, resetAt: "2026-12-08T00:00:00Z" }
+            }
+          })
+        }
         if (query.includes("files(first: 100")) {
           return Response.json({
             data: {
@@ -117,7 +311,7 @@ beforeAll(() => {
       }
       if (url.pathname.includes("/actions/jobs/12345/logs")) {
         return new Response(
-          "2026-12-07T19:00:00.000Z Building...\n2026-12-07T19:00:01.000Z ##[error]include/rfl/avro/Reader.hpp:4:10: fatal error: 'avro.h' file not found\n2026-12-07T19:00:02.000Z Post job cleanup.\n",
+          "2026-12-07T19:00:00.000Z Building...\n2026-12-07T19:00:01.000Z --- FAIL: TestDemo (0.01s)\n2026-12-07T19:00:01.500Z ##[error]include/rfl/avro/Reader.hpp:4:10: fatal error: 'avro.h' file not found\n2026-12-07T19:00:02.000Z Post job cleanup.\n",
           { status: 200, headers: { "content-type": "text/plain" } }
         )
       }
@@ -170,12 +364,12 @@ const runCli = async (args: ReadonlyArray<string>) => {
   return { stdout, stderr, exitCode }
 }
 
-describe("CLI end-to-end (bgh v0.3.1)", () => {
+describe("CLI end-to-end (bgh v0.4.0)", () => {
   test("uses bgh as default CLI name and prints version, guide, and wayfinder snippet", async () => {
     const ver = await runCli(["--version"])
     expect(ver.exitCode).toBe(0)
     expect(ver.stdout).toContain("bgh")
-    expect(ver.stdout).toContain("0.3.1")
+    expect(ver.stdout).toContain("0.4.0")
 
     const guide = await runCli(["guide"])
     expect(guide.exitCode).toBe(0)
@@ -403,5 +597,33 @@ describe("CLI end-to-end (bgh v0.3.1)", () => {
     ])
     expect(filterOnly.exitCode).toBe(0)
     expect(lastSearchQuery).toBe("repo:clockblocker/reflect-cpp is:pr is:merged")
+  })
+
+  test("handles leading-dash --grep patterns and runs bgh pr fleet --cluster-errors cleanly", async () => {
+    const dashGrep = await runCli([
+      "job",
+      "12345",
+      "-R",
+      "clockblocker/reflect-cpp",
+      "--grep",
+      "--- FAIL:"
+    ])
+    expect(dashGrep.exitCode).toBe(0)
+    expect(dashGrep.stdout).toContain("--- FAIL: TestDemo")
+
+    const fleet = await runCli([
+      "pr",
+      "fleet",
+      "-R",
+      "clockblocker/reflect-cpp",
+      "--cluster-errors"
+    ])
+    expect(fleet.exitCode).toBe(0)
+    expect(fleet.stdout).toContain("real_failures: 1 | cancelled_false_alarms: 1")
+    expect(fleet.stdout).toContain("green_ready: 1")
+    expect(fleet.stdout).toContain("Cluster 1 (1 PR)")
+    expect(fleet.stdout).toContain("fatal error: 'avro.h' file not found")
+    expect(fleet.stdout).toContain("Cancelled-Only Rollup False Alarms (1)")
+    expect(fleet.stdout).toContain("#302")
   })
 })

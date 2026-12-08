@@ -62,6 +62,7 @@ export interface ReviewThreadItem {
   readonly isOutdated: boolean
   readonly path: string
   readonly line: number | null
+  readonly originalLine?: number | null
   readonly comments: ReadonlyArray<ReviewCommentItem>
 }
 
@@ -73,9 +74,11 @@ export interface ReviewItem {
 }
 
 export interface CheckItem {
+  readonly kind?: "check_run" | "status_context"
   readonly name: string
   readonly status: string
   readonly conclusion: string | null
+  readonly description?: string | null
   readonly url: string | null
   readonly jobId?: number | null
   readonly workflow?: string | null
@@ -97,6 +100,8 @@ export interface ChecksRollup {
   readonly queued: number
   readonly pending: number
   readonly skipped: number
+  readonly neutral?: number
+  readonly waiting?: number
   readonly uniqueJobs: number
   readonly events: ReadonlyArray<string>
   readonly checks: ReadonlyArray<CheckItem>

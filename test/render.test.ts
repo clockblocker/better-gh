@@ -134,7 +134,7 @@ describe("budget-aware pagination renderer", () => {
     })
     expect(prFull).toContain("reviews=0 (decision=NONE, pending_requests=0)")
     expect(prFull).toContain("threads=0 unresolved/0 total")
-    expect(prFull).toContain("bgh comments 209")
+    expect(prFull).toContain("bgh comments clockblocker/reflect-cpp#209")
 
     // --stats MUST NOT wrap JSON stdout in an envelope!
     const jsonOut = renderBatchItems([prB], {

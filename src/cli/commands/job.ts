@@ -12,6 +12,58 @@ const stripAnsiAndTimestamp = (line: string): string =>
     .replace(/\u001b\[[0-9;]*[a-zA-Z]/g, "")
     .replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z\s?/, "")
 
+const ERROR_SIGNATURE_PATTERNS: ReadonlyArray<RegExp> = [
+  /##\[error\](.+)/i,
+  /\bfatal error:\s*(.+)/i,
+  /\bCMake Error(?:\s+at\s+\S+)?:\s*(.+)/i,
+  /^---\s*FAIL:\s*(\S+.*)/,
+  /^FAIL\t(\S+.*)/,
+  /\berror\[E\d+\]:\s*(.+)/i,
+  /\berror TS\d+:\s*(.+)/,
+  /\bAssertion(?:Error| failed)[^\n]*/i,
+  /\bSegmentation fault[^\n]*/i,
+  /\berror:\s*(.+)/i,
+  /^FAILED\s+(\S+.*)/
+]
+
+const normalizeErrorLine = (raw: string): string =>
+  raw
+    .trim()
+    .replace(/^##\[error\]\s*/i, "")
+    .replace(/(?:\/home\/runner\/work\/[^/]+\/[^/]+\/|\/Users\/runner\/work\/[^/]+\/[^/]+\/|[A-Za-z]:\\a\\[^\\]+\\[^\\]+\\)/g, "")
+    .replace(/(\.[a-zA-Z0-9]+):\d+(?::\d+)?:/g, "$1:")
+    .replace(/\b0x[0-9a-f]{6,}\b/gi, "0xADDR")
+    .replace(/\s+/g, " ")
+    .slice(0, 180)
+
+/**
+ * Extracts a single normalized, cross-PR-comparable root failure signature from a CI job log.
+ */
+export const extractErrorSignature = (rawLog: string): string => {
+  const lines = rawLog.replace(/\r\n/g, "\n").split("\n").map(stripAnsiAndTimestamp)
+  // First pass: prefer high-signal compiler/test failure lines over generic exit-code wrappers
+  for (const pat of ERROR_SIGNATURE_PATTERNS) {
+    for (const line of lines) {
+      if (
+        /Process completed with exit code \d+/i.test(line) ||
+        /Post job cleanup|Post Run actions\//i.test(line)
+      ) {
+        continue
+      }
+      if (pat.test(line)) {
+        return normalizeErrorLine(line)
+      }
+    }
+  }
+  // Second pass: fall back to ##[error] even if it's an exit-code line
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i]!.includes("##[error]")) {
+      return normalizeErrorLine(lines[i]!)
+    }
+  }
+  return "(unclassified CI failure — inspect job log)"
+}
+
 export const extractSmartLogSnippet = (
   rawLog: string,
   options: {
@@ -55,24 +107,39 @@ export const extractSmartLogSnippet = (
   }
 
   const cap = Math.max(5, options.maxLines)
-  let lastErr = -1
+  // Prefer concrete test/compiler failure anchors (Go `--- FAIL:`, C++ `fatal error:`, Rust `error[E`, TS `error TS`)
+  // BEFORE falling back to generic `##[error]Process completed with exit code 1` at the very end!
+  const concreteAnchorRe =
+    /(^---\s*FAIL:|^FAIL\t|\bfatal error:|\berror\[E\d+\]:|\berror TS\d+:|\bCMake Error|\bAssertion(?:Error| failed)|\bSegmentation fault|\bFAILED\b)/
+  let anchorIdx = -1
   for (let i = lines.length - 1; i >= 0; i--) {
-    if (lines[i]!.includes("##[error]")) {
-      lastErr = i
+    const l = lines[i]!
+    if (/Process completed with exit code \d+/i.test(l)) continue
+    if (concreteAnchorRe.test(l)) {
+      anchorIdx = i
       break
     }
   }
-  if (lastErr === -1) {
+  if (anchorIdx === -1) {
     for (let i = lines.length - 1; i >= 0; i--) {
-      if (/\b(error:|fatal error:|FAILED|Assertion failed|Segmentation fault|FATAL)\b/.test(lines[i]!)) {
-        lastErr = i
+      if (lines[i]!.includes("##[error]")) {
+        anchorIdx = i
         break
       }
     }
   }
-  if (lastErr !== -1) {
-    const end = Math.min(lines.length, lastErr + 6)
-    const start = Math.max(0, end - cap)
+  if (anchorIdx === -1) {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (/\b(error:|FATAL)\b/i.test(lines[i]!)) {
+        anchorIdx = i
+        break
+      }
+    }
+  }
+  if (anchorIdx !== -1) {
+    const halfBefore = Math.max(5, Math.floor(cap * 0.6))
+    const start = Math.max(0, anchorIdx - halfBefore)
+    const end = Math.min(lines.length, start + cap)
     return { mode: "error_window", matchCount: 1, text: lines.slice(start, end).join("\n").trim() }
   }
 

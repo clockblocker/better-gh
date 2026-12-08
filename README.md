@@ -1,31 +1,35 @@
 # `bgh` (`better-gh`)
 
-An **Effect v4 + Bun** agent-first GitHub CLI (`v0.3.1`) designed to make agentic workflows—especially **Matt Pocock's `/wayfinder` skill**, mega-PR inspection, and full PR shipping loops—provably faster, drastically cheaper on LLM context tokens, and immune to `gh` CLI failure modes.
+An **Effect v4 + Bun** agent-first GitHub CLI (`v0.4.0`) designed to make agentic workflows—especially **Matt Pocock's `/wayfinder` skill**, mega-PR inspection, 100+ PR fleet triage, and full PR shipping loops—provably faster, drastically cheaper on LLM context tokens, and immune to `gh` CLI failure modes.
 
 ## Why `bgh`?
 
 | Agentic Pain Point with `gh` | How `bgh` Solves It |
 |---|---|
 | **N+1 subprocess & HTTP explosion** (`for n in 275..286: gh issue view`) | Single batched aliased GraphQL query across ranges (`275..286`), lists, sticky cross-repo `owner/repo#a,b`, and mixed issues/PRs (`issueOrPullRequest`) |
-| **Mid-body truncation & mega-comment walls** (190 KB generated comments, 65 KB sections) | Progressive disclosure (`--detail index\|summary\|full`), fence-aware `--section` extraction (with H2/H3 deduplication), dedicated `bgh comments` (index, `--marker`, `--section`, `--grep`), and `--max-chars`/`--page` pagination that cleanly slices even single oversized items |
-| **Mega-PR `HTTP 406 too_large` (>20k-line diffs) & 502/504 timeouts** | `bgh pr diff` transparently falls back to paginated `/pulls/{n}/files` on HTTP 406 (and `--stat-only` uses GraphQL); `bgh pr list --all` & `bgh search --all` auto-paginate lightweight selections without 502/504 timeouts |
-| **Truncated commit headlines (`messageHeadline`) & noisy CI matrices** | `bgh pr commits` fetches full untruncated `Commit.message` + `committedDate` (`--grep`, `--stats-by-type`); `bgh pr checks` paginates ALL checks (352+), separates `failed` vs `cancelled` vs `in_progress` vs `queued`, supports `--dedupe`, `--event`, `--workflow`, `--logs`, and `bgh job <id> --grep` |
-| **Painful Wayfinder frontier & nested maps** (`blockedBy` includes CLOSED blockers, manual database IDs) | First-class `bgh map view/frontier/graph/audit/claim/unclaim/resolve/resolve-batch/chart` with open-only blocker filtering + body `Blocked by:` fallback |
-| **Silent comment drop on close, unasked writes & broken pipes** | Always posts `addComment` before `closeIssue`; fork/external-repo safety guard fires on BOTH `--dry-run` and live; `map chart` is dry-run by default (`--apply`); graceful `EPIPE` handling; `--stats` always writes to `stderr` |
+| **100+ PR fleet CI chaos** (`rollup:FAILURE` hides 50+ cancelled-only false alarms & shared root compiler errors) | `bgh pr fleet` uses GitHub's server-aggregated `checkRunCountsByState` to triage all open PRs in 1–4 calls, separating real failures vs cancelled false alarms, conflicts, and green PRs — plus `--cluster-errors` (normalized cross-PR error clustering) and `--compare-base` |
+| **Mid-body truncation & mega-comment walls** (190 KB generated comments, 65 KB sections) | Progressive disclosure (`--detail index\|summary\|full`), fence-aware `--section` extraction (with H2/H3 deduplication), dedicated `bgh comments` (index, `--marker`, `--section`, `--grep`), and `--max-chars`/`--page` pagination everywhere (including `pr threads` & `pr list`) |
+| **Mega-PR `HTTP 406 too_large` (>20k-line diffs) & silent API truncation** | `bgh pr diff` transparently falls back to paginated `/pulls/{n}/files` on HTTP 406; `pr files`, `pr commits`, and `pr diff` emit explicit `⚠️ TRUNCATED` warnings & honest commit indexing (`[360]..[609]`) when GitHub API caps trigger; `pr list --draft/--author` uses fast server-side search |
+| **Truncated commit headlines & noisy CI matrices / external CI** | `bgh pr commits` fetches full untruncated `Commit.message` + `committedDate` (`--grep`, `--stats-by-type`); `bgh pr checks` paginates ALL checks, separates `failed`/`cancelled`/`in_progress`/`queued`/`waiting`/`neutral`, surfaces external `StatusContext` descriptions (Buildkite/Codecov/Vercel), supports `--dedupe`, `--logs`, `--grep` (even leading `-` patterns like `--- FAIL:`), and `bgh job <id>` |
+| **Multi-agent swarm races, `SQLITE_BUSY`, & secondary rate limits** | Collision-safe `bgh map frontier --next --claim` (atomic SQLite local leases + remote post-`addAssignees` tie-break fallback), `PRAGMA busy_timeout = 5000`, `Retry-After`-honoring backoff, fork/external-repo safety on BOTH `--dry-run` and live, graceful `EPIPE`, and `--stats` on `stderr` |
 | **Repeated slicing burns API calls & latency** | Built-in `bun:sqlite` read cache (`--cache 5m`), opportunistically warmed by `map view`, with automatic write-through invalidation |
 
 ## Provable Live Benchmark Results
 
-Measured live (read-only) against `clockblocker/reflect-cpp` via [`bench/run.ts`](bench/run.ts) (raw data in [`bench/results.json`](bench/results.json)):
+Measured live (read-only) against `clockblocker/reflect-cpp` and `effect-ts/effect` via [`bench/run.ts`](bench/run.ts) (raw data in [`bench/results.json`](bench/results.json)):
 
 | Scenario | `gh` latency | `bgh` latency | Speedup | API calls (`gh` → `bgh`) | Est. tokens (`gh` → `bgh`) | Token savings |
 |---|---:|---:|---:|---:|---:|---:|
-| Map `#275` + 11 sub-issues overview | 8,618 ms | **754 ms** | **11.43×** | 12 → 1 (-91.7%) | 7,259 → **687** | **90.5%** |
-| Wayfinder frontier query (`#275`) | 8,531 ms | **687 ms** | **12.42×** | 12 → 1 (-91.7%) | 30,405 → **429** | **98.6%** |
-| Nested 2-level map tree (`#84`, 23 issues) | 16,877 ms | **1,394 ms** | **12.11×** | 23 → 2 (-91.3%) | 60,695 → **1,025** | **98.3%** |
-| Extract `'Empirical Evidence'` across 11 tickets (cold) | 7,214 ms | **998 ms** | **7.23×** | 11 → 1 (-90.9%) | 5,823 → **2,670** | **54.1%** |
-| Follow-up `'Verified Locations'` slice across 11 tickets (cached) | 7,214 ms | **65 ms** | **110.98×** | 11 → 0 (-100%) | 5,823 → **2,488** | **57.3%** |
-| Deep PR view (`#274` + checks + review threads) | 3,576 ms | **696 ms** | **5.14×** | 2 → 1 (-50.0%) | 26,850 → **2,858** | **89.4%** |
+| Map `#275` + 11 sub-issues overview | 9,157 ms | **719 ms** | **12.74×** | 12 → 1 (-91.7%) | 13,040 → **1,839** | **85.9%** |
+| Wayfinder frontier query (`#275`) | 9,562 ms | **1,341 ms** | **7.13×** | 12 → 1 (-91.7%) | 30,482 → **53** | **99.8%** |
+| Nested 2-level map tree (`#84`, 23 issues) | 18,069 ms | **1,512 ms** | **11.95×** | 23 → 2 (-91.3%) | 60,695 → **1,025** | **98.3%** |
+| Extract `'Empirical Evidence'` across 11 tickets (cold) | 7,775 ms | **728 ms** | **10.68×** | 11 → 1 (-90.9%) | 5,823 → **2,932** | **49.6%** |
+| Follow-up `'Verified Locations'` slice across 11 tickets (cached) | 7,775 ms | **127 ms** | **61.22×** | 11 → 0 (-100%) | 5,823 → **2,751** | **52.8%** |
+| Deep PR view (`#274` + checks + review threads) | 3,745 ms | **714 ms** | **5.25×** | 2 → 1 (-50.0%) | 26,885 → **1,476** | **94.5%** |
+| Mega-PR `#209` `<!-- for-agents -->` section slice | 899 ms | **606 ms** | **1.48×** | 1 → 1 (0%) | 70,074 → **6,632** | **90.5%** |
+| Mega-PR `#209` `Tuple.hpp` diff (past 20k-line HTTP 406) | 3,051 ms | **2,037 ms** | **1.50×** | 5 → 5 (0%) | 378,721 → **3,681** | **99.0%** |
+| 20-PR fleet triage (real failures vs cancelled alarms) | 72,973 ms | **3,537 ms** | **20.63×** | 21 → 1 (-95.2%) | 125,725 → **517** | **99.6%** |
+| Draft PRs + CI summary (`effect-ts/effect`) | 3,241 ms | **3,183 ms** | **1.02×** | 1 → 1 (0%) | 20,925 → **959** | **95.4%** |
 
 ## Install
 
@@ -59,9 +63,13 @@ bgh get 275..286 -R clockblocker/reflect-cpp --section "Question,Verified Locati
 bgh comments 209 -R clockblocker/reflect-cpp
 bgh comments 209 -R clockblocker/reflect-cpp --marker "<!-- for-agents -->" --section "Full Queue Index" --max-chars 4000 --page 1
 
-# Mega-PR inspection, diff (auto-406 fallback), file churn grouping, commits & branch stacks
+# Fleet triage across all open PRs (real failures vs cancelled false alarms + error clustering + base comparison)
+bgh pr fleet -R clockblocker/reflect-cpp --cluster-errors --compare-base
+
+# Mega-PR inspection, diff (auto-406 fallback), file churn grouping, commits & branch stack trees
 bgh pr view 209 -R clockblocker/reflect-cpp
 bgh pr list -R clockblocker/reflect-cpp --all --stack
+bgh pr list -R effect-ts/effect --draft --limit 20
 bgh pr files 209 -R clockblocker/reflect-cpp --group-by dir --sort churn --exclude-tests --top 10
 bgh pr commits 209 -R clockblocker/reflect-cpp --grep "tuple|variant" --stats-by-type
 bgh pr diff 209 -R clockblocker/reflect-cpp --file include/rfl/Tuple.hpp --max-chars 8000 --page 1
@@ -101,7 +109,7 @@ bgh guide --wayfinder-doc
 
 ```bash
 bun run typecheck   # TypeScript 7 strict check
-bun test            # 39 hermetic unit, integration (mock HttpClient + :memory: SQLite), and CLI E2E tests (219 assertions)
+bun test            # 43 hermetic unit, integration (mock HttpClient + :memory: SQLite), and CLI E2E tests (240 assertions)
 bun run build       # Compile standalone native binary to dist/bgh
 bun run bench       # Live benchmark against gh CLI
 ```

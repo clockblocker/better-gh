@@ -32,6 +32,15 @@ export interface CacheStoreShape {
   readonly invalidateRepo: (repoScope: string) => Effect.Effect<void, CacheError>
   readonly clear: Effect.Effect<void, CacheError>
   readonly stats: Effect.Effect<CacheStats, CacheError>
+  readonly tryAcquireClaimLease: (
+    ticketKey: string,
+    ownerId: string,
+    ttlMs: number
+  ) => Effect.Effect<boolean, CacheError>
+  readonly releaseClaimLease: (
+    ticketKey: string,
+    ownerId: string
+  ) => Effect.Effect<void, CacheError>
 }
 
 export class CacheStore extends Context.Service<CacheStore, CacheStoreShape>()(
@@ -44,6 +53,7 @@ const initSqlite = (dbPath: string): Database => {
   }
   const db = new Database(dbPath, { create: true })
   db.exec(`
+    PRAGMA busy_timeout = 5000;
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
     CREATE TABLE IF NOT EXISTS gh_cache (
@@ -53,6 +63,11 @@ const initSqlite = (dbPath: string): Database => {
       stored_at_ms INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_gh_cache_repo ON gh_cache(repo_scope);
+    CREATE TABLE IF NOT EXISTS gh_claim_leases (
+      ticket_key TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL,
+      expires_at_ms INTEGER NOT NULL
+    );
   `)
   return db
 }
@@ -79,6 +94,25 @@ export const makeSqliteCacheLayer = (dbPath?: string): Layer.Layer<CacheStore, C
         const deleteRepoStmt = db.query<void, [string]>(
           "DELETE FROM gh_cache WHERE repo_scope = ?"
         )
+        const purgeExpiredLeaseStmt = db.query<void, [string, number]>(
+          "DELETE FROM gh_claim_leases WHERE ticket_key = ? AND expires_at_ms <= ?"
+        )
+        const insertLeaseStmt = db.query<void, [string, string, number]>(
+          "INSERT OR IGNORE INTO gh_claim_leases (ticket_key, owner_id, expires_at_ms) VALUES (?, ?, ?)"
+        )
+        const selectLeaseStmt = db.query<{ owner_id: string }, [string]>(
+          "SELECT owner_id FROM gh_claim_leases WHERE ticket_key = ?"
+        )
+        const releaseLeaseStmt = db.query<void, [string, string]>(
+          "DELETE FROM gh_claim_leases WHERE ticket_key = ? AND owner_id = ?"
+        )
+        const acquireLeaseTx = db.transaction((ticketKey: string, ownerId: string, ttlMs: number): boolean => {
+          const now = Date.now()
+          purgeExpiredLeaseStmt.run(ticketKey, now)
+          insertLeaseStmt.run(ticketKey, ownerId, now + Math.max(1000, ttlMs))
+          const row = selectLeaseStmt.get(ticketKey)
+          return row?.owner_id === ownerId
+        })
 
         const service: CacheStoreShape = {
           get: <A>(key: string, maxAgeSeconds: number) =>
@@ -124,7 +158,7 @@ export const makeSqliteCacheLayer = (dbPath?: string): Layer.Layer<CacheStore, C
 
           clear: Effect.try({
             try: () => {
-              db.exec("DELETE FROM gh_cache")
+              db.exec("DELETE FROM gh_cache; DELETE FROM gh_claim_leases;")
             },
             catch: (cause) => new CacheError({ message: "Failed clearing cache", cause })
           }),
@@ -160,7 +194,23 @@ export const makeSqliteCacheLayer = (dbPath?: string): Layer.Layer<CacheStore, C
               }
             },
             catch: (cause) => new CacheError({ message: "Failed reading cache stats", cause })
-          })
+          }),
+
+          tryAcquireClaimLease: (ticketKey, ownerId, ttlMs) =>
+            Effect.try({
+              try: () => acquireLeaseTx.immediate(ticketKey.toLowerCase(), ownerId, ttlMs),
+              catch: (cause) =>
+                new CacheError({ message: `Failed acquiring claim lease for ${ticketKey}`, cause })
+            }),
+
+          releaseClaimLease: (ticketKey, ownerId) =>
+            Effect.try({
+              try: () => {
+                releaseLeaseStmt.run(ticketKey.toLowerCase(), ownerId)
+              },
+              catch: (cause) =>
+                new CacheError({ message: `Failed releasing claim lease for ${ticketKey}`, cause })
+            })
         }
 
         return service
@@ -181,5 +231,7 @@ export const CacheNoopLive: Layer.Layer<CacheStore> = Layer.succeed(CacheStore, 
     byRepo: {},
     oldestAgeSeconds: null,
     newestAgeSeconds: null
-  })
+  }),
+  tryAcquireClaimLease: () => Effect.succeed(true),
+  releaseClaimLease: () => Effect.void
 })

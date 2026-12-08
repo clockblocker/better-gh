@@ -240,7 +240,10 @@ export const commentsCommand = Command.make(
         if (sections.length > 0) {
           bodySlice = extractSections(bodySlice, sections, { shallow: config.shallow })
           if (!bodySlice) {
-            blocks.push(`${cHead}\n\n_(No matching sections for: ${sections.join(", ")})_`)
+            // Skip comments without matching sections unless the user targeted a single specific comment
+            if (idxOpt !== undefined || idOpt !== undefined) {
+              blocks.push(`${cHead}\n\n_(No matching sections for: ${sections.join(", ")})_`)
+            }
             continue
           }
         }
@@ -254,13 +257,20 @@ export const commentsCommand = Command.make(
         blocks.push(`${cHead}\n\n${bodySlice}`)
       }
 
+      const filteredHeader = `# Comments on ${kindLabel} #${data.number} — ${data.title}\nshowing: ${blocks.length} matched of ${data.totalCount} total`
+
       if (blocks.length === 0) {
-        yield* emitOutput(`${header}\n\n_(no matches for grep "${grepOpt}")_`, shared)
+        const reason = grepOpt
+          ? `_(no matches for grep "${grepOpt}")_`
+          : sections.length > 0
+            ? `_(no comments contain matching sections for: ${sections.join(", ")})_`
+            : "_(no matching comments)_"
+        yield* emitOutput(`${filteredHeader}\n\n${reason}`, shared)
         return
       }
 
       const paged = paginateBlocks(blocks, shared.maxChars, shared.page)
-      yield* emitOutput(`${header}\n\n${paged.output}`, shared)
+      yield* emitOutput(`${filteredHeader}\n\n${paged.output}`, shared)
     })
 ).pipe(
   Command.withDescription(

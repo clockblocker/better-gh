@@ -24,8 +24,10 @@ TTY output divergence, mid-body truncation, 20k-line diff 406s, 50-check caps, a
    \`bgh comments 209 --marker "<!-- for-agents -->" --section "Full Queue Index"\`
    \`bgh comments 209 --index 2 --grep "Score" --max-chars 8000 --page 1\`
 
-4. **PR inspection, CI matrices, failure logs & shipping (zero \`gh\` fallback):**
-   - Inspect: \`bgh pr view 209\`, \`bgh pr list --all --stack\`, \`bgh pr files 209 --group-by dir --sort churn --exclude-tests\`, \`bgh pr commits 209 --grep "tuple" --stats-by-type\`
+4. **PR inspection, fleet triage, CI matrices, failure logs & shipping (zero \`gh\` fallback):**
+   - Fleet triage (all open PRs in 1-4 batched calls, separates real failures vs cancelled false alarms):
+     \`bgh pr fleet -R owner/repo --cluster-errors --compare-base\`
+   - Inspect: \`bgh pr view 209\`, \`bgh pr list --all --stack\`, \`bgh pr list --draft\`, \`bgh pr files 209 --group-by dir --sort churn --exclude-tests\`, \`bgh pr commits 209 --grep "tuple" --stats-by-type\`
    - Diff (auto-falls back past GitHub's 20k-line HTTP 406 cap!): \`bgh pr diff 209 --file Tuple.hpp\`
    - CI & Logs (all jobs paginated, separates failed vs cancelled vs in_progress vs queued):
      \`bgh pr checks 209,210,211 --failed-only --dedupe --logs\`

@@ -34,6 +34,8 @@ export interface RenderOptions {
   readonly page?: number
   readonly includeComments?: boolean
   readonly commentsMode?: "none" | "latest" | "all"
+  readonly omitCommentsFlagHint?: boolean
+  readonly forceRepoPrefix?: boolean
   readonly stats?: TelemetrySnapshot
   readonly showStats?: boolean
 }
@@ -199,14 +201,21 @@ const formatCommentHeader = (c: {
 
 const formatChecksBadge = (checks: NormalizedPullRequest["checks"]): string => {
   if (!checks) return "checks:none"
-  if (checks.fetched === 0) {
+  const neutral = checks.neutral ?? 0
+  const countedSum =
+    checks.passed + checks.failed + checks.cancelled + checks.pending + checks.skipped + neutral
+  const hasCounts = checks.fetched > 0 || countedSum > 0
+  if (!hasCounts) {
     return checks.total > 0
-      ? `checks:${checks.state ?? "NONE"}(${checks.total} jobs)`
+      ? `checks:${checks.state ?? "NONE"}(${checks.total} ${checks.total === 1 ? "job" : "jobs"})`
       : `checks:${checks.state ?? "NONE"}`
   }
   const cancelledPart = checks.cancelled > 0 ? `/⊘${checks.cancelled}` : ""
-  const truncPart = checks.truncated ? ` | ${checks.fetched}/${checks.total}` : ""
-  return `checks:${checks.state ?? "NONE"}(✓${checks.passed}/✗${checks.failed}${cancelledPart}/⏳${checks.pending}${truncPart})`
+  const skippedTotal = checks.skipped + neutral
+  const skippedPart = skippedTotal > 0 ? `/⏭${skippedTotal}` : ""
+  const truncPart =
+    checks.truncated && countedSum < checks.total ? ` | ${checks.fetched}/${checks.total}` : ""
+  return `checks:${checks.state ?? "NONE"}(✓${checks.passed}/✗${checks.failed}${cancelledPart}/⏳${checks.pending}${skippedPart}${truncPart})`
 }
 
 const formatCommentBody = (body: string, mode?: "none" | "latest" | "all"): string => {
@@ -225,11 +234,13 @@ const formatIssueCompact = (
     readonly shallowSections?: boolean
     readonly includeComments?: boolean
     readonly commentsMode?: "none" | "latest" | "all"
+    readonly omitCommentsFlagHint?: boolean
     readonly showRepoPrefix?: boolean
   }
 ): string => {
   const repoPrefix = formatRepo(issue.repo)
-  const numTag = options.showRepoPrefix ? `${repoPrefix}#${issue.number}` : `#${issue.number}`
+  const fullRef = `${repoPrefix}#${issue.number}`
+  const numTag = options.showRepoPrefix ? fullRef : `#${issue.number}`
   const openBlockers = issue.blockedBy.filter((b) => b.state === "OPEN")
   const metaParts: Array<string> = [issue.state]
   if (issue.labels.length > 0) metaParts.push(issue.labels.join(","))
@@ -297,7 +308,8 @@ const formatIssueCompact = (
       )
     }
   } else if (issue.commentCount > 0) {
-    lines.push("", `comments: ${issue.commentCount} (run \`bgh comments ${issue.number}\` or pass --comments latest|all)`)
+    const flagHint = options.omitCommentsFlagHint ? "" : " or pass --comments latest|all"
+    lines.push("", `comments: ${issue.commentCount} (run \`bgh comments ${fullRef}\`${flagHint})`)
   }
 
   return lines.join("\n")
@@ -311,11 +323,13 @@ const formatPRCompact = (
     readonly shallowSections?: boolean
     readonly includeComments?: boolean
     readonly commentsMode?: "none" | "latest" | "all"
+    readonly omitCommentsFlagHint?: boolean
     readonly showRepoPrefix?: boolean
   }
 ): string => {
   const repoPrefix = formatRepo(pr.repo)
-  const numTag = options.showRepoPrefix ? `PR ${repoPrefix}#${pr.number}` : `PR #${pr.number}`
+  const fullRef = `${repoPrefix}#${pr.number}`
+  const numTag = options.showRepoPrefix ? `PR ${fullRef}` : `PR #${pr.number}`
   const unresolved = pr.reviewThreads.filter((t) => !t.isResolved)
   const checksSummary = formatChecksBadge(pr.checks)
   const metaParts: Array<string> = [
@@ -324,7 +338,9 @@ const formatPRCompact = (
     `+${pr.additions}/-${pr.deletions} (${pr.changedFiles}f)`,
     checksSummary
   ]
-  if (pr.mergeable) metaParts.push(`merge:${pr.mergeable}${pr.mergeStateStatus ? `/${pr.mergeStateStatus}` : ""}`)
+  if (pr.state === "OPEN" && pr.mergeable) {
+    metaParts.push(`merge:${pr.mergeable}${pr.mergeStateStatus ? `/${pr.mergeStateStatus}` : ""}`)
+  }
   metaParts.push(`reviews:${pr.reviewCount}${pr.reviewDecision ? `(${pr.reviewDecision})` : ""}`)
   if (pr.unresolvedThreadCount > 0) metaParts.push(`unresolved-threads:${pr.unresolvedThreadCount}`)
   if (pr.commentCount > 0) metaParts.push(`comments:${pr.commentCount}`)
@@ -369,24 +385,32 @@ const formatPRCompact = (
 
   if (pr.checks) {
     const failedChecks = pr.checks.checks.filter(isCheckFailed)
-    const pendingCount = pr.checks.checks.filter(isCheckPending).length
+    const pendingCount = pr.checks.pending
     if (failedChecks.length > 0) {
-      lines.push("", `### Failing Checks (${failedChecks.length}${pr.checks.truncated ? ` of ${pr.checks.fetched}/${pr.checks.total} fetched — run \`bgh pr checks ${pr.number} --failed-only\` for all` : ""})`)
+      lines.push(
+        "",
+        `### Failing Checks (${failedChecks.length}${pr.checks.truncated ? ` of ${pr.checks.fetched}/${pr.checks.total} fetched — run \`bgh pr checks ${fullRef} --failed-only\` for all` : ""})`
+      )
       for (const c of failedChecks.slice(0, 20)) {
-        lines.push(`- [${c.conclusion ?? c.status}] ${c.name}${c.url ? ` (${c.url})` : ""}`)
+        const desc = c.description ? ` — ${c.description}` : ""
+        lines.push(`- [${c.conclusion ?? c.status}] ${c.name}${desc}${c.url ? ` (${c.url})` : ""}`)
       }
       if (failedChecks.length > 20) {
-        lines.push(`- ... and ${failedChecks.length - 20} more (run \`bgh pr checks ${pr.number} --failed-only\`)`)
+        lines.push(`- ... and ${failedChecks.length - 20} more (run \`bgh pr checks ${fullRef} --failed-only\`)`)
       }
+    } else if (pr.checks.failed > 0) {
+      lines.push("", `checks_failed: ${pr.checks.failed} (run \`bgh pr checks ${fullRef} --failed-only --logs\` to inspect)`)
     } else if (pendingCount > 0) {
-      lines.push("", `checks_pending: ${pendingCount}${pr.checks.truncated ? ` (${pr.checks.fetched}/${pr.checks.total} fetched)` : ""} (run \`bgh pr checks ${pr.number}\` to inspect)`)
+      lines.push("", `checks_pending: ${pendingCount} (run \`bgh pr checks ${fullRef}\` to inspect)`)
     }
   }
 
   if (unresolved.length > 0) {
     lines.push("", `### Unresolved Review Threads (${unresolved.length})`)
     for (const th of unresolved) {
-      const loc = `${th.path}${th.line ? `:${th.line}` : ""}${th.isOutdated ? " (outdated)" : ""}`
+      const lineStr =
+        th.line != null ? `:${th.line}` : th.originalLine != null ? `:${th.originalLine}` : ""
+      const loc = `${th.path}${lineStr}${th.isOutdated ? " (outdated)" : ""}`
       lines.push(`- **${loc}** (id: \`${th.id}\`)`)
       for (const c of th.comments) {
         lines.push(`  - @${c.author}: ${c.body.trim().replace(/\n/g, "\n    ")}`)
@@ -402,9 +426,12 @@ const formatPRCompact = (
       )
     }
   } else if (pr.commentCount > 0) {
+    const flagHint = options.omitCommentsFlagHint
+      ? ""
+      : " for index/slicing, or pass --comments latest|all"
     lines.push(
       "",
-      `comments: ${pr.commentCount} (run \`bgh comments ${pr.number}\` for index/slicing, or pass --comments latest|all)`
+      `comments: ${pr.commentCount} (run \`bgh comments ${fullRef}\`${flagHint})`
     )
   }
 
@@ -424,7 +451,7 @@ export const renderBatchItems = (
   }
 
   const repoSet = new Set(items.map((it) => formatRepo(it.repo).toLowerCase()))
-  const multiRepo = repoSet.size > 1
+  const multiRepo = Boolean(options.forceRepoPrefix) || repoSet.size > 1
 
   const blocks = items.map((item) => {
     if (item.kind === "not_found") {
@@ -436,6 +463,7 @@ export const renderBatchItems = (
       shallowSections: options.shallowSections,
       includeComments: options.includeComments,
       commentsMode: options.commentsMode,
+      omitCommentsFlagHint: options.omitCommentsFlagHint,
       showRepoPrefix: multiRepo
     }
     if (item.kind === "pull_request") {
@@ -445,6 +473,9 @@ export const renderBatchItems = (
   })
 
   if (options.detail === "index") {
+    if (options.maxChars && options.maxChars > 0) {
+      return paginateBlocks(blocks, options.maxChars, options.page ?? 1).output
+    }
     return blocks.join("\n")
   }
 

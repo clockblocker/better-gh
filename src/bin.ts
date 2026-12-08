@@ -19,6 +19,27 @@ const ignoreEpipe = (err: NodeJS.ErrnoException) => {
 process.stdout.on("error", ignoreEpipe)
 process.stderr.on("error", ignoreEpipe)
 
+// Allow string-valued flags like `--grep "--- FAIL:"` or `--marker "<!-- tag -->"` when the
+// value begins with `-` (effect/cli otherwise parses a leading `-` token as a separate flag).
+const DASH_VALUE_FLAGS = new Set([
+  "--grep",
+  "--marker",
+  "--gist",
+  "--title",
+  "--body",
+  "--answer",
+  "--append-out-of-scope",
+  "--clear-fog"
+])
+const KNOWN_META_FLAGS = new Set(["--help", "-h", "--version"])
+for (let i = 2; i < process.argv.length - 1; i++) {
+  const cur = process.argv[i]!
+  const next = process.argv[i + 1]!
+  if (DASH_VALUE_FLAGS.has(cur) && next.startsWith("-") && !KNOWN_META_FLAGS.has(next)) {
+    process.argv.splice(i, 2, `${cur}=${next}`)
+  }
+}
+
 const CacheLayer = makeSqliteCacheLayer().pipe(
   Layer.catch(() => CacheNoopLive)
 )
@@ -94,7 +115,7 @@ const BaseServices = Layer.mergeAll(
 
 const GitHubLayer = GitHubClientLive.pipe(Layer.provide(BaseServices))
 const WayfinderLayer = WayfinderServiceLive.pipe(
-  Layer.provide(Layer.merge(GitHubLayer, RepoResolverLive))
+  Layer.provide(Layer.mergeAll(GitHubLayer, RepoResolverLive, CacheLayer))
 )
 
 export const AppLayer = Layer.mergeAll(BaseServices, GitHubLayer, WayfinderLayer)
@@ -120,7 +141,7 @@ const isBetterGhError = (u: unknown): u is BetterGhError =>
   BETTER_GH_TAGS.has((u as any)._tag)
 
 const program = Command.run(rootCommand, {
-  version: "0.3.1"
+  version: "0.4.0"
 }).pipe(
   Effect.provide(AppLayer),
   Effect.catchCause((cause) => {

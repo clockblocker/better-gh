@@ -435,6 +435,264 @@ const results: Array<ScenarioComparison> = []
   )
 }
 
+// ---------------------------------------------------------------------------
+// Scenario 6: Mega-PR #209 comment section extraction (190 KB `<!-- for-agents -->` comment)
+// ---------------------------------------------------------------------------
+{
+  console.error("Running Scenario 6: Mega-PR #209 comment marker+section slice...")
+  const t0 = performance.now()
+  const p = await runCmd([
+    "gh",
+    "api",
+    "--paginate",
+    `repos/${REPO}/issues/209/comments?per_page=100`
+  ])
+  const baseMs = Math.round(performance.now() - t0)
+  const baseBytes = Buffer.byteLength(p.stdout, "utf8")
+
+  const b = await runCmd([
+    ...BIN,
+    "comments",
+    "209",
+    "-R",
+    REPO,
+    "--marker",
+    "<!-- for-agents -->",
+    "--section",
+    "Full Queue Index",
+    "--fresh",
+    "--stats"
+  ])
+  const st = parseStats(b.stderr)
+  const bBytes = Buffer.byteLength(b.stdout, "utf8")
+
+  results.push(
+    compare(
+      "mega-pr-209-comment-slice",
+      "Mega-PR #209 `<!-- for-agents -->` section slice",
+      "Baseline downloads all comments (~230 KB raw JSON including 190 KB generated blobs). bgh selects the exact marker + heading in 1 call.",
+      {
+        elapsedMs: baseMs,
+        stdoutBytes: baseBytes,
+        estTokens: estTokens(baseBytes),
+        processSpawns: 1,
+        apiCalls: 1,
+        cacheHits: 0,
+        exitCode: p.exitCode
+      },
+      {
+        elapsedMs: b.elapsedMs,
+        stdoutBytes: bBytes,
+        estTokens: estTokens(bBytes),
+        processSpawns: 1,
+        apiCalls: st.apiCalls,
+        cacheHits: st.cacheHits,
+        exitCode: b.exitCode
+      }
+    )
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 7: Mega-PR #209 >20k-line targeted file diff (`include/rfl/Tuple.hpp`)
+// ---------------------------------------------------------------------------
+{
+  console.error("Running Scenario 7: Mega-PR #209 targeted file diff past HTTP 406 wall...")
+  const t0 = performance.now()
+  // Baseline tries `gh pr diff` (hits HTTP 406 too_large!) then falls back to REST `/pulls/209/files`
+  const d1 = await runCmd(["gh", "pr", "diff", "209", "--repo", REPO])
+  const d2 = await runCmd([
+    "gh",
+    "api",
+    "--paginate",
+    `repos/${REPO}/pulls/209/files?per_page=100`
+  ])
+  const baseMs = Math.round(performance.now() - t0)
+  const baseBytes = Buffer.byteLength(d1.stdout + d1.stderr + d2.stdout, "utf8")
+
+  const b = await runCmd([
+    ...BIN,
+    "pr",
+    "diff",
+    "209",
+    "-R",
+    REPO,
+    "--file",
+    "include/rfl/Tuple.hpp",
+    "--fresh",
+    "--stats"
+  ])
+  const st = parseStats(b.stderr)
+  const bBytes = Buffer.byteLength(b.stdout, "utf8")
+
+  results.push(
+    compare(
+      "mega-pr-209-diff-406",
+      "Mega-PR #209 `Tuple.hpp` diff (past 20k-line HTTP 406)",
+      "Baseline `gh pr diff` fails with HTTP 406 too_large and must dump all 312 files' JSON patches via REST. bgh transparently falls back and emits only `include/rfl/Tuple.hpp`.",
+      {
+        elapsedMs: baseMs,
+        stdoutBytes: baseBytes,
+        estTokens: estTokens(baseBytes),
+        processSpawns: 2,
+        apiCalls: 5, // 1 failed diff + 4 paginated /files pages (312 files)
+        cacheHits: 0,
+        exitCode: d2.exitCode
+      },
+      {
+        elapsedMs: b.elapsedMs,
+        stdoutBytes: bBytes,
+        estTokens: estTokens(bBytes),
+        processSpawns: 1,
+        apiCalls: st.apiCalls,
+        cacheHits: st.cacheHits,
+        exitCode: b.exitCode
+      }
+    )
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 8: 20-PR Fleet Triage (real failures vs cancelled false alarms + conflicts + green)
+// ---------------------------------------------------------------------------
+{
+  console.error("Running Scenario 8: 20-PR fleet triage (real failures vs cancelled false alarms)...")
+  const t0 = performance.now()
+  const listRes = await runCmd([
+    "gh",
+    "pr",
+    "list",
+    "--repo",
+    REPO,
+    "--limit",
+    "20",
+    "--json",
+    "number,title,isDraft,mergeable,headRefName,baseRefName"
+  ])
+  let totalBytes = Buffer.byteLength(listRes.stdout, "utf8")
+  let spawns = 1
+  const prNums = (JSON.parse(listRes.stdout) as Array<{ number: number }>).map((x) => x.number)
+  for (const num of prNums) {
+    // gh pr list cannot separate real CI failures from cancelled-only rollup:FAILURE without inspecting checks per PR
+    const c = await runCmd([
+      "gh",
+      "pr",
+      "checks",
+      String(num),
+      "--repo",
+      REPO,
+      "--json",
+      "name,state,bucket"
+    ])
+    spawns++
+    totalBytes += Buffer.byteLength(c.stdout, "utf8")
+  }
+  const baseMs = Math.round(performance.now() - t0)
+
+  const b = await runCmd([
+    ...BIN,
+    "pr",
+    "fleet",
+    "-R",
+    REPO,
+    "--limit",
+    "20",
+    "--fresh",
+    "--stats"
+  ])
+  const st = parseStats(b.stderr)
+  const bBytes = Buffer.byteLength(b.stdout, "utf8")
+
+  results.push(
+    compare(
+      "pr-fleet-20",
+      "20-PR fleet triage (real failures vs cancelled alarms)",
+      "Baseline must list 20 PRs + query `gh pr checks` per PR to distinguish real failures from cancelled-only rollups. bgh uses server-aggregated `checkRunCountsByState` in 1 GraphQL call.",
+      {
+        elapsedMs: baseMs,
+        stdoutBytes: totalBytes,
+        estTokens: estTokens(totalBytes),
+        processSpawns: spawns,
+        apiCalls: spawns,
+        cacheHits: 0,
+        exitCode: 0
+      },
+      {
+        elapsedMs: b.elapsedMs,
+        stdoutBytes: bBytes,
+        estTokens: estTokens(bBytes),
+        processSpawns: 1,
+        apiCalls: st.apiCalls,
+        cacheHits: st.cacheHits,
+        exitCode: b.exitCode
+      }
+    )
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 9: Non-Wayfinder OSS Draft PR List (`effect-ts/effect`, 158 open PRs)
+// ---------------------------------------------------------------------------
+{
+  console.error("Running Scenario 9: Draft PR filtering on `effect-ts/effect`...")
+  const t0 = performance.now()
+  const p = await runCmd([
+    "gh",
+    "pr",
+    "list",
+    "--repo",
+    "effect-ts/effect",
+    "--draft",
+    "--limit",
+    "20",
+    "--json",
+    "number,title,isDraft,headRefName,baseRefName,mergeable,statusCheckRollup"
+  ])
+  const baseMs = Math.round(performance.now() - t0)
+  const baseBytes = Buffer.byteLength(p.stdout, "utf8")
+
+  const b = await runCmd([
+    ...BIN,
+    "pr",
+    "list",
+    "-R",
+    "effect-ts/effect",
+    "--draft",
+    "--limit",
+    "20",
+    "--fresh",
+    "--stats"
+  ])
+  const st = parseStats(b.stderr)
+  const bBytes = Buffer.byteLength(b.stdout, "utf8")
+
+  results.push(
+    compare(
+      "oss-effect-drafts",
+      "Draft PRs + CI summary (`effect-ts/effect`)",
+      "Baseline `gh pr list --draft --json statusCheckRollup` dumps every raw check JSON object for every draft PR. bgh uses server-side search + `checkRunCountsByState` in 1 compact call.",
+      {
+        elapsedMs: baseMs,
+        stdoutBytes: baseBytes,
+        estTokens: estTokens(baseBytes),
+        processSpawns: 1,
+        apiCalls: 1,
+        cacheHits: 0,
+        exitCode: p.exitCode
+      },
+      {
+        elapsedMs: b.elapsedMs,
+        stdoutBytes: bBytes,
+        estTokens: estTokens(bBytes),
+        processSpawns: 1,
+        apiCalls: st.apiCalls,
+        cacheHits: st.cacheHits,
+        exitCode: b.exitCode
+      }
+    )
+  )
+}
+
 // Print clean Markdown summary table
 console.log("# better-gh vs gh CLI — Live Benchmark Results\n")
 console.log(`Target repo: \`${REPO}\` | Binary: \`${BIN.join(" ")}\` | Measured: ${new Date().toISOString()}\n`)

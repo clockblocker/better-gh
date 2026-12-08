@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Ref, Schedule } from "effect"
+import { Context, Duration, Effect, Layer, Ref, Result } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
 import type {
   BatchItem,
@@ -271,7 +271,7 @@ export interface GitHubClientShape {
     repo: RepoId,
     assignableId: string,
     assigneeIds: ReadonlyArray<string>
-  ) => Effect.Effect<void, GitHubClientError>
+  ) => Effect.Effect<ReadonlyArray<string>, GitHubClientError>
   readonly removeAssignees: (
     repo: RepoId,
     assignableId: string,
@@ -301,21 +301,26 @@ export interface GitHubClientShape {
     prNumber: number,
     cacheTtlSeconds?: number
   ) => Effect.Effect<PRChecksResult, GitHubClientError>
+  readonly getBranchChecks: (
+    repo: RepoId,
+    branchName: string,
+    cacheTtlSeconds?: number
+  ) => Effect.Effect<{ readonly branch: string; readonly oid: string | null; readonly rollup: ChecksRollup | null }, GitHubClientError>
   readonly getPRFiles: (
     repo: RepoId,
     prNumber: number,
     cacheTtlSeconds?: number
-  ) => Effect.Effect<{ readonly number: number; readonly title: string; readonly totalCount: number; readonly files: ReadonlyArray<PRFileItem> }, GitHubClientError>
+  ) => Effect.Effect<{ readonly number: number; readonly title: string; readonly totalCount: number; readonly truncated: boolean; readonly files: ReadonlyArray<PRFileItem> }, GitHubClientError>
   readonly getPRCommits: (
     repo: RepoId,
     prNumber: number,
     cacheTtlSeconds?: number
-  ) => Effect.Effect<{ readonly number: number; readonly title: string; readonly totalCount: number; readonly commits: ReadonlyArray<PRCommitItem> }, GitHubClientError>
+  ) => Effect.Effect<{ readonly number: number; readonly title: string; readonly totalCount: number; readonly truncated: boolean; readonly startPosition: number; readonly commits: ReadonlyArray<PRCommitItem> }, GitHubClientError>
   readonly getPRDiff: (
     repo: RepoId,
     prNumber: number,
     cacheTtlSeconds?: number
-  ) => Effect.Effect<{ readonly diff: string; readonly source: "monolithic" | "files_fallback" }, GitHubClientError>
+  ) => Effect.Effect<{ readonly diff: string; readonly source: "monolithic" | "files_fallback"; readonly truncated: boolean }, GitHubClientError>
   readonly getJobDetail: (
     repo: RepoId,
     jobId: number
@@ -431,7 +436,10 @@ const prListSelection = (includeBody: boolean): string => `
   mergedAt
   comments { totalCount }
   reviews { totalCount }
-  reviewThreads { totalCount }
+  reviewThreads(first: 20) {
+    totalCount
+    nodes { isResolved }
+  }
   reviewRequests(first: 10) {
     totalCount
     nodes { requestedReviewer { __typename ... on User { login } ... on Team { name } } }
@@ -442,7 +450,11 @@ const prListSelection = (includeBody: boolean): string => `
         oid
         statusCheckRollup {
           state
-          contexts { totalCount }
+          contexts {
+            totalCount
+            checkRunCountsByState { state count }
+            statusContextCountsByState { state count }
+          }
         }
       }
     }
@@ -489,6 +501,7 @@ const prCoreSelection = (includeBody: boolean, commentsMode: CommentsMode): stri
       isOutdated
       path
       line
+      originalLine
       comments(first: 10) {
         nodes { author { login } body createdAt url }
       }
@@ -505,11 +518,13 @@ const prCoreSelection = (includeBody: boolean, commentsMode: CommentsMode): stri
           state
           contexts(first: 100) {
             totalCount
+            checkRunCountsByState { state count }
+            statusContextCountsByState { state count }
             pageInfo { hasNextPage endCursor }
             nodes {
               __typename
               ... on CheckRun { name status conclusion detailsUrl }
-              ... on StatusContext { context state targetUrl }
+              ... on StatusContext { context state description targetUrl }
             }
           }
         }
@@ -583,9 +598,11 @@ const parseCheckContextNodes = (nodes: ReadonlyArray<any>): ReadonlyArray<CheckI
       const url = n.detailsUrl ? String(n.detailsUrl) : null
       const wfRun = n.checkSuite?.workflowRun
       checks.push({
+        kind: "check_run",
         name: String(n.name ?? ""),
         status: String(n.status ?? ""),
         conclusion: n.conclusion ? String(n.conclusion) : null,
+        description: null,
         url,
         jobId: extractJobIdFromUrl(url),
         workflow: wfRun?.workflow?.name ? String(wfRun.workflow.name) : null,
@@ -595,11 +612,14 @@ const parseCheckContextNodes = (nodes: ReadonlyArray<any>): ReadonlyArray<CheckI
         completedAt: n.completedAt ? String(n.completedAt) : null
       })
     } else if (n.__typename === "StatusContext") {
-      const state = String(n.state ?? "")
+      const state = String(n.state ?? "").toUpperCase()
+      const isPendingStatus = state === "PENDING" || state === "EXPECTED"
       checks.push({
+        kind: "status_context",
         name: String(n.context ?? ""),
-        status: state === "PENDING" ? "IN_PROGRESS" : "COMPLETED",
-        conclusion: state,
+        status: isPendingStatus ? "PENDING" : "COMPLETED",
+        conclusion: isPendingStatus ? null : state,
+        description: n.description ? String(n.description) : null,
         url: n.targetUrl ? String(n.targetUrl) : null,
         jobId: null,
         workflow: null,
@@ -613,41 +633,97 @@ const parseCheckContextNodes = (nodes: ReadonlyArray<any>): ReadonlyArray<CheckI
   return checks
 }
 
-const buildChecksRollup = (
+interface RawStateCount {
+  readonly state?: string
+  readonly count?: number
+}
+
+export const buildChecksRollup = (
   state: string | null,
   checks: ReadonlyArray<CheckItem>,
-  totalCount?: number
+  totalCount?: number,
+  serverCounts?: {
+    readonly checkRunCountsByState?: ReadonlyArray<RawStateCount>
+    readonly statusContextCountsByState?: ReadonlyArray<RawStateCount>
+  }
 ): ChecksRollup => {
   let passed = 0
   let failed = 0
   let cancelled = 0
   let inProgress = 0
   let queued = 0
+  let waiting = 0
   let skipped = 0
+  let neutral = 0
   const uniqueNames = new Set<string>()
   const eventSet = new Set<string>()
 
   for (const c of checks) {
     uniqueNames.add(c.name)
     if (c.event) eventSet.add(c.event)
-    if (isCheckInProgress(c)) {
+    const st = c.status.toUpperCase()
+    const conc = c.conclusion?.toUpperCase() ?? null
+    if (st === "IN_PROGRESS") {
       inProgress++
-    } else if (isCheckQueued(c)) {
+    } else if (st === "WAITING") {
+      waiting++
+    } else if (st !== "COMPLETED") {
       queued++
     } else if (isCheckFailed(c)) {
       failed++
     } else if (isCheckCancelled(c)) {
       cancelled++
-    } else if (c.conclusion === "SKIPPED" || c.conclusion === "NEUTRAL") {
+    } else if (conc === "SKIPPED") {
       skipped++
+    } else if (conc === "NEUTRAL") {
+      neutral++
     } else {
       passed++
     }
   }
 
-  const pending = inProgress + queued
+  // If GitHub provided server-aggregated counts (exact across ALL 352+ checks even when
+  // contexts.nodes is omitted or truncated at 100!), prefer them over partial node counts!
+  const hasServerCounts =
+    (Array.isArray(serverCounts?.checkRunCountsByState) && serverCounts.checkRunCountsByState.length > 0) ||
+    (Array.isArray(serverCounts?.statusContextCountsByState) &&
+      serverCounts.statusContextCountsByState.length > 0)
 
-  // Deterministic ordering: failed -> in_progress -> queued -> cancelled -> passed/skipped
+  if (hasServerCounts) {
+    passed = 0
+    failed = 0
+    cancelled = 0
+    inProgress = 0
+    queued = 0
+    waiting = 0
+    skipped = 0
+    neutral = 0
+    for (const row of serverCounts?.checkRunCountsByState ?? []) {
+      const s = String(row?.state ?? "").toUpperCase()
+      const n = Number(row?.count ?? 0)
+      if (!Number.isFinite(n) || n <= 0) continue
+      if (s === "SUCCESS") passed += n
+      else if (FAILED_CHECK_CONCLUSIONS.has(s)) failed += n
+      else if (s === "CANCELLED") cancelled += n
+      else if (s === "IN_PROGRESS") inProgress += n
+      else if (s === "WAITING") waiting += n
+      else if (s === "QUEUED" || s === "PENDING") queued += n
+      else if (s === "SKIPPED") skipped += n
+      else if (s === "NEUTRAL") neutral += n
+    }
+    for (const row of serverCounts?.statusContextCountsByState ?? []) {
+      const s = String(row?.state ?? "").toUpperCase()
+      const n = Number(row?.count ?? 0)
+      if (!Number.isFinite(n) || n <= 0) continue
+      if (s === "SUCCESS") passed += n
+      else if (s === "FAILURE" || s === "ERROR") failed += n
+      else if (s === "PENDING" || s === "EXPECTED") queued += n
+    }
+  }
+
+  const pending = inProgress + queued + waiting
+
+  // Deterministic ordering: failed -> in_progress -> queued/waiting -> cancelled -> passed/skipped/neutral
   const priority = (c: CheckItem) =>
     isCheckFailed(c)
       ? 0
@@ -661,20 +737,26 @@ const buildChecksRollup = (
               ? 4
               : 5
   const sorted = [...checks].sort((a, b) => priority(a) - priority(b) || a.name.localeCompare(b.name))
-  const total = typeof totalCount === "number" && totalCount >= sorted.length ? totalCount : sorted.length
+  const totalFromCounts = passed + failed + cancelled + pending + skipped + neutral
+  const total =
+    typeof totalCount === "number" && totalCount >= Math.max(sorted.length, totalFromCounts)
+      ? totalCount
+      : Math.max(sorted.length, totalFromCounts)
 
   return {
     state,
     total,
     fetched: sorted.length,
-    truncated: total > sorted.length,
+    truncated: sorted.length > 0 && total > sorted.length,
     passed,
     failed,
     cancelled,
     inProgress,
     queued,
+    waiting,
     pending,
     skipped,
+    neutral,
     uniqueJobs: uniqueNames.size,
     events: [...eventSet].sort(),
     checks: sorted
@@ -686,7 +768,10 @@ const normalizeChecks = (rollup: any): ChecksRollup | null => {
   const checks = parseCheckContextNodes(rollup.contexts?.nodes ?? [])
   const totalCount =
     typeof rollup.contexts?.totalCount === "number" ? rollup.contexts.totalCount : undefined
-  return buildChecksRollup(rollup.state ? String(rollup.state) : null, checks, totalCount)
+  return buildChecksRollup(rollup.state ? String(rollup.state) : null, checks, totalCount, {
+    checkRunCountsByState: rollup.contexts?.checkRunCountsByState,
+    statusContextCountsByState: rollup.contexts?.statusContextCountsByState
+  })
 }
 
 const normalizePR = (raw: any, repo: RepoId): NormalizedPullRequest => {
@@ -706,6 +791,7 @@ const normalizePR = (raw: any, repo: RepoId): NormalizedPullRequest => {
       isOutdated: Boolean(th.isOutdated),
       path: String(th.path ?? ""),
       line: typeof th.line === "number" ? th.line : null,
+      originalLine: typeof th.originalLine === "number" ? th.originalLine : null,
       comments: (th.comments?.nodes ?? []).filter(Boolean).map((c: any) => ({
         author: String(c.author?.login ?? "ghost"),
         body: String(c.body ?? ""),
@@ -783,11 +869,34 @@ const isRetryableError = (err: GitHubClientError): boolean => {
   return false
 }
 
-const retryPolicy = {
-  schedule: Schedule.exponential("250 millis").pipe(Schedule.jittered),
-  times: 3,
-  while: isRetryableError
-}
+const retryWithRateLimitBackoff = <A>(
+  eff: Effect.Effect<A, GitHubClientError>
+): Effect.Effect<A, GitHubClientError> =>
+  Effect.gen(function* () {
+    let attemptNum = 0
+    while (true) {
+      const res = yield* eff.pipe(Effect.result)
+      if (Result.isSuccess(res)) return res.success
+      const err = res.failure
+      attemptNum++
+      if (attemptNum > 3 || !isRetryableError(err)) {
+        return yield* Effect.fail(err)
+      }
+      let waitMs: number
+      if (
+        err._tag === "GitHubRateLimitError" &&
+        typeof err.retryAfterSeconds === "number" &&
+        err.retryAfterSeconds > 0
+      ) {
+        // Respect GitHub's secondary rate-limit Retry-After header cleanly!
+        waitMs = err.retryAfterSeconds * 1000 + 150
+      } else {
+        const base = 250 * Math.pow(2, attemptNum - 1)
+        waitMs = Math.round(base * (0.75 + Math.random() * 0.5))
+      }
+      yield* Effect.sleep(Duration.millis(waitMs))
+    }
+  })
 
 export const GitHubClientLive: Layer.Layer<
   GitHubClient,
@@ -823,7 +932,7 @@ export const GitHubClientLive: Layer.Layer<
           HttpClientRequest.setHeaders({
             Authorization: `Bearer ${token}`,
             Accept: "application/vnd.github+json",
-            "User-Agent": "bgh/0.3.1",
+            "User-Agent": "bgh/0.4.0",
             "GraphQL-Features": "sub_issues,issue_types"
           }),
           HttpClientRequest.bodyJsonUnsafe(
@@ -967,7 +1076,7 @@ export const GitHubClientLive: Layer.Layer<
         return { data: (parsed.data ?? {}) as T, errors }
       })
 
-      return attempt.pipe(Effect.retry(retryPolicy))
+      return retryWithRateLimitBackoff(attempt)
     }
 
     const restText = (
@@ -983,7 +1092,7 @@ export const GitHubClientLive: Layer.Layer<
           HttpClientRequest.setHeaders({
             Authorization: `Bearer ${token}`,
             Accept: accept,
-            "User-Agent": "better-gh/0.2.0"
+            "User-Agent": "bgh/0.4.0"
           })
         )
 
@@ -999,12 +1108,28 @@ export const GitHubClientLive: Layer.Layer<
           )
         )
 
+        const remainingHeader = res.headers["x-ratelimit-remaining"]
+        const retryAfterHeader = res.headers["retry-after"]
+        const resetHeader = res.headers["x-ratelimit-reset"]
+        const remaining =
+          remainingHeader !== undefined ? Number.parseInt(remainingHeader, 10) : undefined
+        const retryAfter =
+          retryAfterHeader !== undefined ? Number.parseInt(retryAfterHeader, 10) : undefined
+        const resetAt =
+          resetHeader !== undefined && Number.isFinite(Number(resetHeader))
+            ? new Date(Number(resetHeader) * 1000).toISOString()
+            : undefined
+
+        if (remaining !== undefined && Number.isFinite(remaining)) {
+          yield* Ref.update(telemetryRef, (s) => ({ ...s, rateLimitRemaining: remaining }))
+        }
+
         // Handle 302 redirect (e.g. GitHub Actions job logs -> Azure Blob SAS URL) WITHOUT forwarding Bearer token!
         if (res.status >= 300 && res.status < 400) {
           const location = res.headers["location"]
           if (location) {
             const redirectReq = HttpClientRequest.get(location).pipe(
-              HttpClientRequest.setHeaders({ "User-Agent": "better-gh/0.2.0" })
+              HttpClientRequest.setHeaders({ "User-Agent": "bgh/0.4.0" })
             )
             const redirectRes = yield* http.execute(redirectReq).pipe(
               Effect.mapError((err) =>
@@ -1064,13 +1189,17 @@ export const GitHubClientLive: Layer.Layer<
             hint: "Resource not found (or job log has expired / not yet available)."
           })
         }
-        if (res.status === 429 || (res.status === 403 && /rate limit/i.test(rawText))) {
+        if (
+          res.status === 429 ||
+          (res.status === 403 &&
+            (remaining === 0 || /rate limit|secondary rate/i.test(rawText) || retryAfter !== undefined))
+        ) {
           return yield* new GitHubRateLimitError({
             message: `GitHub REST rate limit exceeded (HTTP ${res.status}).`,
             status: res.status,
-            retryAfterSeconds: undefined,
-            resetAt: undefined,
-            remaining: 0
+            retryAfterSeconds: Number.isFinite(retryAfter) ? retryAfter : undefined,
+            resetAt,
+            remaining: Number.isFinite(remaining) ? remaining : 0
           })
         }
         if (res.status >= 500) {
@@ -1093,7 +1222,7 @@ export const GitHubClientLive: Layer.Layer<
         }
         return rawText
       })
-      return attempt.pipe(Effect.retry(retryPolicy))
+      return retryWithRateLimitBackoff(attempt)
     }
 
     const withReadCache = <A>(
@@ -1564,16 +1693,78 @@ export const GitHubClientLive: Layer.Layer<
               ? ["OPEN", "CLOSED", "MERGED"]
               : ["OPEN"]
       const labels = options?.labels && options.labels.length > 0 ? options.labels : undefined
-      const needsClientFilter = Boolean(
+      const useSearchFilter = Boolean(
         options?.author || (options?.draftFilter && options.draftFilter !== "all")
       )
-      const cacheKey = `listPRs:v2:${slug.toLowerCase()}:${states.join(",")}:${options?.base ?? ""}:${options?.head ?? ""}:${(labels ?? []).join(",")}:${options?.author ?? ""}:${options?.draftFilter ?? "all"}:${limit}:b${includeBodies ? 1 : 0}`
+      const cacheKey = `listPRs:v3:${slug.toLowerCase()}:${states.join(",")}:${options?.base ?? ""}:${options?.head ?? ""}:${(labels ?? []).join(",")}:${options?.author ?? ""}:${options?.draftFilter ?? "all"}:${limit}:b${includeBodies ? 1 : 0}`
 
       return withReadCache(
         cacheKey,
         slug,
         options?.cacheTtlSeconds,
         Effect.gen(function* () {
+          // Server-side GitHub Search fast path for --draft/--draft-state/--author filters!
+          // Avoids scanning 150-2,000+ PRs client-side and returns an accurate filtered totalCount.
+          if (useSearchFilter) {
+            const qParts: Array<string> = [`repo:${slug}`, "is:pr", "sort:updated-desc"]
+            if (options?.state === "closed") qParts.push("is:closed", "is:unmerged")
+            else if (options?.state === "merged") qParts.push("is:merged")
+            else if (options?.state !== "all") qParts.push("is:open")
+
+            if (options?.draftFilter === "draft") qParts.push("draft:true")
+            else if (options?.draftFilter === "ready") qParts.push("draft:false")
+
+            if (options?.author) qParts.push(`author:${options.author.replace(/^@/, "")}`)
+            if (options?.base) qParts.push(`base:${options.base}`)
+            if (options?.head) qParts.push(`head:${options.head}`)
+            for (const lbl of labels ?? []) {
+              const escaped = lbl.replace(/"/g, '\\"')
+              qParts.push(/[\s"]/.test(lbl) ? `label:"${escaped}"` : `label:${escaped}`)
+            }
+            const qStr = qParts.join(" ")
+
+            let cursor: string | null = null
+            let hasNext = true
+            let totalCount = 0
+            const collected: Array<NormalizedPullRequest> = []
+            let pages = 0
+
+            while (hasNext && collected.length < limit && pages < 12) {
+              pages++
+              const pageSize = Math.min(50, limit - collected.length)
+              const afterArg: string | null = cursor
+              const res: { readonly data: { search: any } } = yield* graphql<{ search: any }>(
+                `
+                query($q: String!, $first: Int!, $after: String) {
+                  search(query: $q, type: ISSUE, first: $first, after: $after) {
+                    issueCount
+                    pageInfo { hasNextPage endCursor }
+                    nodes {
+                      __typename
+                      ... on PullRequest {
+                        ${prListSelection(includeBodies)}
+                      }
+                    }
+                  }
+                  rateLimit { remaining cost resetAt }
+                }
+              `,
+                { q: qStr, first: pageSize, after: afterArg }
+              )
+              const conn = res.data.search
+              totalCount = Number(conn?.issueCount ?? totalCount)
+              for (const n of conn?.nodes ?? []) {
+                if (n && n.__typename === "PullRequest") {
+                  collected.push(normalizePR(n, repo))
+                }
+              }
+              hasNext = Boolean(conn?.pageInfo?.hasNextPage)
+              cursor = conn?.pageInfo?.endCursor ? String(conn.pageInfo.endCursor) : null
+            }
+
+            return { totalCount, items: collected.slice(0, limit) }
+          }
+
           let cursor: string | null = null
           let hasNext = true
           let totalCount = 0
@@ -1582,7 +1773,7 @@ export const GitHubClientLive: Layer.Layer<
 
           while (hasNext && collected.length < limit && pages < 12) {
             pages++
-            const pageSize = needsClientFilter ? 50 : Math.min(50, limit - collected.length)
+            const pageSize = Math.min(50, limit - collected.length)
             const afterArg: string | null = cursor
             const res: { readonly data: { repository: any } } = yield* graphql<{ repository: any }>(
               `
@@ -1618,19 +1809,9 @@ export const GitHubClientLive: Layer.Layer<
             }
             const conn = res.data.repository.pullRequests
             totalCount = Number(conn?.totalCount ?? 0)
-            let batch: Array<NormalizedPullRequest> = (conn?.nodes ?? [])
+            const batch: Array<NormalizedPullRequest> = (conn?.nodes ?? [])
               .filter(Boolean)
               .map((n: any) => normalizePR(n, repo))
-
-            if (options?.author) {
-              const want = options.author.replace(/^@/, "").toLowerCase()
-              batch = batch.filter((p) => p.author.toLowerCase() === want)
-            }
-            if (options?.draftFilter === "draft") {
-              batch = batch.filter((p) => p.isDraft)
-            } else if (options?.draftFilter === "ready") {
-              batch = batch.filter((p) => !p.isDraft)
-            }
 
             collected.push(...batch)
             hasNext = Boolean(conn?.pageInfo?.hasNextPage)
@@ -1969,19 +2150,35 @@ export const GitHubClientLive: Layer.Layer<
       repo: RepoId,
       assignableId: string,
       assigneeIds: ReadonlyArray<string>
-    ): Effect.Effect<void, GitHubClientError> =>
+    ): Effect.Effect<ReadonlyArray<string>, GitHubClientError> =>
       Effect.gen(function* () {
-        yield* graphql(
+        const { data } = yield* graphql<{
+          addAssigneesToAssignable?: {
+            assignable?: {
+              assignees?: { nodes?: ReadonlyArray<{ login?: string } | null> }
+            }
+          }
+        }>(
           `
           mutation($input: AddAssigneesToAssignableInput!) {
             addAssigneesToAssignable(input: $input) {
-              clientMutationId
+              assignable {
+                ... on Issue {
+                  assignees(first: 20) { nodes { login } }
+                }
+                ... on PullRequest {
+                  assignees(first: 20) { nodes { login } }
+                }
+              }
             }
           }
         `,
           { input: { assignableId, assigneeIds } }
         )
         yield* cache.invalidateRepo(formatRepo(repo)).pipe(Effect.catch(() => Effect.void))
+        return (data.addAssigneesToAssignable?.assignable?.assignees?.nodes ?? [])
+          .filter((n): n is { login: string } => Boolean(n?.login))
+          .map((n) => String(n.login))
       })
 
     const removeAssignees = (
@@ -2250,6 +2447,12 @@ export const GitHubClientLive: Layer.Layer<
           let headOid: string | null = null
           let rollupState: string | null = null
           let totalCount: number | undefined
+          let serverCounts:
+            | {
+                readonly checkRunCountsByState?: ReadonlyArray<RawStateCount>
+                readonly statusContextCountsByState?: ReadonlyArray<RawStateCount>
+              }
+            | undefined
           const allChecks: Array<CheckItem> = []
           let pages = 0
 
@@ -2272,6 +2475,8 @@ export const GitHubClientLive: Layer.Layer<
                             state
                             contexts(first: 100, after: $after) {
                               totalCount
+                              checkRunCountsByState { state count }
+                              statusContextCountsByState { state count }
                               pageInfo { hasNextPage endCursor }
                               nodes {
                                 __typename
@@ -2285,7 +2490,7 @@ export const GitHubClientLive: Layer.Layer<
                                     }
                                   }
                                 }
-                                ... on StatusContext { context state targetUrl }
+                                ... on StatusContext { context state description targetUrl }
                               }
                             }
                           }
@@ -2318,6 +2523,12 @@ export const GitHubClientLive: Layer.Layer<
             rollupState = rollup.state ? String(rollup.state) : null
             const ctx = rollup.contexts
             if (typeof ctx?.totalCount === "number") totalCount = ctx.totalCount
+            if (ctx?.checkRunCountsByState || ctx?.statusContextCountsByState) {
+              serverCounts = {
+                checkRunCountsByState: ctx.checkRunCountsByState,
+                statusContextCountsByState: ctx.statusContextCountsByState
+              }
+            }
             allChecks.push(...parseCheckContextNodes(ctx?.nodes ?? []))
             hasNext = Boolean(ctx?.pageInfo?.hasNextPage)
             cursor = ctx?.pageInfo?.endCursor ? String(ctx.pageInfo.endCursor) : null
@@ -2328,7 +2539,104 @@ export const GitHubClientLive: Layer.Layer<
             title,
             url,
             headOid,
-            rollup: buildChecksRollup(rollupState, allChecks, totalCount)
+            rollup: buildChecksRollup(rollupState, allChecks, totalCount, serverCounts)
+          }
+        })
+      )
+    }
+
+    const getBranchChecks = (
+      repo: RepoId,
+      branchName: string,
+      cacheTtlSeconds?: number
+    ): Effect.Effect<
+      { readonly branch: string; readonly oid: string | null; readonly rollup: ChecksRollup | null },
+      GitHubClientError
+    > => {
+      const slug = formatRepo(repo)
+      return withReadCache(
+        `branchChecks:v1:${slug.toLowerCase()}:${branchName}`,
+        slug,
+        cacheTtlSeconds,
+        Effect.gen(function* () {
+          let cursor: string | null = null
+          let hasNext = true
+          let oid: string | null = null
+          let rollupState: string | null = null
+          let totalCount: number | undefined
+          let serverCounts:
+            | {
+                readonly checkRunCountsByState?: ReadonlyArray<RawStateCount>
+                readonly statusContextCountsByState?: ReadonlyArray<RawStateCount>
+              }
+            | undefined
+          const allChecks: Array<CheckItem> = []
+          let pages = 0
+
+          while (hasNext && pages < 5) {
+            pages++
+            const afterArg: string | null = cursor
+            const res: { readonly data: { repository: any } } = yield* graphql<{ repository: any }>(
+              `
+              query($owner: String!, $name: String!, $ref: String!, $after: String) {
+                repository(owner: $owner, name: $name) {
+                  ref(qualifiedName: $ref) {
+                    target {
+                      ... on Commit {
+                        oid
+                        statusCheckRollup {
+                          state
+                          contexts(first: 100, after: $after) {
+                            totalCount
+                            checkRunCountsByState { state count }
+                            statusContextCountsByState { state count }
+                            pageInfo { hasNextPage endCursor }
+                            nodes {
+                              __typename
+                              ... on CheckRun {
+                                name status conclusion detailsUrl startedAt completedAt
+                                checkSuite { workflowRun { event runNumber workflow { name } } }
+                              }
+                              ... on StatusContext { context state description targetUrl }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                rateLimit { remaining cost resetAt }
+              }
+            `,
+              { owner: repo.owner, name: repo.name, ref: `refs/heads/${branchName}`, after: afterArg }
+            )
+            const target = res.data.repository?.ref?.target
+            if (!target) {
+              return { branch: branchName, oid: null, rollup: null }
+            }
+            oid = target.oid ? String(target.oid) : null
+            const rollup = target.statusCheckRollup
+            if (!rollup) {
+              return { branch: branchName, oid, rollup: null }
+            }
+            rollupState = rollup.state ? String(rollup.state) : null
+            const ctx = rollup.contexts
+            if (typeof ctx?.totalCount === "number") totalCount = ctx.totalCount
+            if (ctx?.checkRunCountsByState || ctx?.statusContextCountsByState) {
+              serverCounts = {
+                checkRunCountsByState: ctx.checkRunCountsByState,
+                statusContextCountsByState: ctx.statusContextCountsByState
+              }
+            }
+            allChecks.push(...parseCheckContextNodes(ctx?.nodes ?? []))
+            hasNext = Boolean(ctx?.pageInfo?.hasNextPage)
+            cursor = ctx?.pageInfo?.endCursor ? String(ctx.pageInfo.endCursor) : null
+          }
+
+          return {
+            branch: branchName,
+            oid,
+            rollup: buildChecksRollup(rollupState, allChecks, totalCount, serverCounts)
           }
         })
       )
@@ -2338,10 +2646,10 @@ export const GitHubClientLive: Layer.Layer<
       repo: RepoId,
       prNumber: number,
       cacheTtlSeconds?: number
-    ): Effect.Effect<{ readonly number: number; readonly title: string; readonly totalCount: number; readonly files: ReadonlyArray<PRFileItem> }, GitHubClientError> => {
+    ): Effect.Effect<{ readonly number: number; readonly title: string; readonly totalCount: number; readonly truncated: boolean; readonly files: ReadonlyArray<PRFileItem> }, GitHubClientError> => {
       const slug = formatRepo(repo)
       return withReadCache(
-        `prFiles:${slug.toLowerCase()}#${prNumber}`,
+        `prFiles:v2:${slug.toLowerCase()}#${prNumber}`,
         slug,
         cacheTtlSeconds,
         Effect.gen(function* () {
@@ -2352,7 +2660,7 @@ export const GitHubClientLive: Layer.Layer<
           const files: Array<PRFileItem> = []
           let pages = 0
 
-          while (hasNext && pages < 10) {
+          while (hasNext && pages < 30) {
             pages++
             const afterArg: string | null = cursor
             const res: { readonly data: { repository: any } } = yield* graphql<{ repository: any }>(
@@ -2396,7 +2704,7 @@ export const GitHubClientLive: Layer.Layer<
             cursor = conn?.pageInfo?.endCursor ? String(conn.pageInfo.endCursor) : null
           }
 
-          return { number: prNumber, title, totalCount, files }
+          return { number: prNumber, title, totalCount, truncated: files.length < totalCount, files }
         })
       )
     }
@@ -2405,10 +2713,10 @@ export const GitHubClientLive: Layer.Layer<
       repo: RepoId,
       prNumber: number,
       cacheTtlSeconds?: number
-    ): Effect.Effect<{ readonly number: number; readonly title: string; readonly totalCount: number; readonly commits: ReadonlyArray<PRCommitItem> }, GitHubClientError> => {
+    ): Effect.Effect<{ readonly number: number; readonly title: string; readonly totalCount: number; readonly truncated: boolean; readonly startPosition: number; readonly commits: ReadonlyArray<PRCommitItem> }, GitHubClientError> => {
       const slug = formatRepo(repo)
       return withReadCache(
-        `prCommits:${slug.toLowerCase()}#${prNumber}`,
+        `prCommits:v2:${slug.toLowerCase()}#${prNumber}`,
         slug,
         cacheTtlSeconds,
         Effect.gen(function* () {
@@ -2483,7 +2791,10 @@ export const GitHubClientLive: Layer.Layer<
             cursor = conn?.pageInfo?.endCursor ? String(conn.pageInfo.endCursor) : null
           }
 
-          return { number: prNumber, title, totalCount, commits }
+          const truncated = commits.length < totalCount
+          // GitHub GraphQL pullRequest.commits returns the LAST 250 commits when totalCount > 250!
+          const startPosition = truncated ? Math.max(1, totalCount - commits.length + 1) : 1
+          return { number: prNumber, title, totalCount, truncated, startPosition, commits }
         })
       )
     }
@@ -2491,9 +2802,10 @@ export const GitHubClientLive: Layer.Layer<
     const fetchPRFilesRestPatches = (
       repo: RepoId,
       prNumber: number
-    ): Effect.Effect<string, GitHubClientError> =>
+    ): Effect.Effect<{ readonly diff: string; readonly truncated: boolean }, GitHubClientError> =>
       Effect.gen(function* () {
         const chunks: Array<string> = []
+        let truncated = false
         for (let page = 1; page <= 30; page++) {
           const text = yield* restText(
             `/repos/${repo.owner}/${repo.name}/pulls/${prNumber}/files?per_page=100&page=${page}`
@@ -2517,8 +2829,11 @@ export const GitHubClientLive: Layer.Layer<
             )
           }
           if (files.length < 100) break
+          if (page === 30 && files.length === 100) {
+            truncated = true
+          }
         }
-        return chunks.join("\n")
+        return { diff: chunks.join("\n"), truncated }
       })
 
     const getPRDiff = (
@@ -2526,24 +2841,28 @@ export const GitHubClientLive: Layer.Layer<
       prNumber: number,
       cacheTtlSeconds?: number
     ): Effect.Effect<
-      { readonly diff: string; readonly source: "monolithic" | "files_fallback" },
+      { readonly diff: string; readonly source: "monolithic" | "files_fallback"; readonly truncated: boolean },
       GitHubClientError
     > => {
       const slug = formatRepo(repo)
       return withReadCache(
-        `prDiff:v2:${slug.toLowerCase()}#${prNumber}`,
+        `prDiff:v3:${slug.toLowerCase()}#${prNumber}`,
         slug,
         cacheTtlSeconds,
         restText(
           `/repos/${repo.owner}/${repo.name}/pulls/${prNumber}`,
           "application/vnd.github.v3.diff"
         ).pipe(
-          Effect.map((diff) => ({ diff, source: "monolithic" as const })),
+          Effect.map((diff) => ({ diff, source: "monolithic" as const, truncated: false })),
           Effect.catchTag("GitHubHttpError", (err) => {
             if (err.status === 406) {
               // Transparently fall back to paginated REST `/pulls/{n}/files` when >20,000-line diff cap triggers!
               return fetchPRFilesRestPatches(repo, prNumber).pipe(
-                Effect.map((diff) => ({ diff, source: "files_fallback" as const }))
+                Effect.map(({ diff, truncated }) => ({
+                  diff,
+                  source: "files_fallback" as const,
+                  truncated
+                }))
               )
             }
             return Effect.fail(err)
@@ -2771,6 +3090,7 @@ export const GitHubClientLive: Layer.Layer<
       batchAddBlockedBy,
       removeBlockedBy,
       getPRChecks,
+      getBranchChecks,
       getPRFiles,
       getPRCommits,
       getPRDiff,

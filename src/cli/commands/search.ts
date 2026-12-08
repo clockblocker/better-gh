@@ -151,6 +151,8 @@ export const searchCommand = Command.make(
         detail: config.detail as DetailLevel,
         maxChars: shared.maxChars,
         page: shared.page,
+        omitCommentsFlagHint: true,
+        forceRepoPrefix: config.allRepos,
         stats,
         showStats: shared.stats
       })

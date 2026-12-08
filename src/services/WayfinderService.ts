@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Result, Schema } from "effect"
 import type { NormalizedIssue } from "../domain/issue.ts"
 import { patchMapBodyForResolution, renderWayfinderMapBody } from "../domain/markdown.ts"
 import { formatRepo, type RepoId } from "../domain/ref.ts"
@@ -22,6 +22,7 @@ import {
   GitHubNotFoundError,
   WayfinderConflictError
 } from "../errors.ts"
+import { CacheStore } from "./CacheStore.ts"
 import { GitHubClient, type CommentsMode, type GitHubClientError } from "./GitHubClient.ts"
 import { RepoResolver } from "./RepoResolver.ts"
 
@@ -204,12 +205,13 @@ export class WayfinderService extends Context.Service<WayfinderService, Wayfinde
 export const WayfinderServiceLive: Layer.Layer<
   WayfinderService,
   never,
-  GitHubClient | RepoResolver
+  GitHubClient | RepoResolver | CacheStore
 > = Layer.effect(
   WayfinderService,
   Effect.gen(function* () {
     const gh = yield* GitHubClient
     const repoResolver = yield* RepoResolver
+    const cache = yield* CacheStore
 
     const listMaps: WayfinderServiceShape["listMaps"] = (repo, options) =>
       gh.listIssues(repo, {
@@ -307,7 +309,19 @@ export const WayfinderServiceLive: Layer.Layer<
         }
 
         if (!options?.dryRun) {
-          yield* gh.addAssignees(repo, item.id, [viewer.id])
+          const liveAssignees = yield* gh.addAssignees(repo, item.id, [viewer.id])
+          if (!force && liveAssignees.length > 1) {
+            const firstWinner = liveAssignees[0]!
+            if (firstWinner.toLowerCase() !== viewer.login.toLowerCase()) {
+              yield* gh.removeAssignees(repo, item.id, [viewer.id]).pipe(Effect.catch(() => Effect.void))
+              return yield* new WayfinderConflictError({
+                code: "ALREADY_CLAIMED",
+                message: `Concurrent claim race on #${item.number}: won by @${firstWinner} (backed off cleanly).`,
+                hint: "Run `bgh map frontier --next --claim` to pick the next available ticket.",
+                details: { assignees: liveAssignees }
+              })
+            }
+          }
         }
 
         return {
@@ -387,18 +401,53 @@ export const WayfinderServiceLive: Layer.Layer<
         const selected = options?.nextOnly ? allFrontier.slice(0, 1) : allFrontier
 
         if (options?.claim) {
-          const first = allFrontier[0]
-          if (!first) {
+          if (allFrontier.length === 0) {
             return yield* new WayfinderConflictError({
               code: "EMPTY_FRONTIER",
               message: `No claimable frontier tickets remain on map #${mapNumber} ("${tree.map.title}").`,
-              hint: `Check \`better-gh map view ${mapNumber}\` — remaining tickets may be blocked, claimed, or closed.`
+              hint: `Check \`bgh map view ${mapNumber}\` — remaining tickets may be blocked, claimed, or closed.`
             })
           }
-          const claimed = yield* claim(repo, first.issue.number, {
-            allowExternal: options.allowExternal
+
+          // Collision-safe concurrent claiming across BOTH same-machine swarms (atomic SQLite lease)
+          // and multi-identity swarms (post-addAssignees tie-break + automatic fallback to next ticket)!
+          const leaseOwner = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+          const slug = formatRepo(repo)
+          for (const candidate of allFrontier) {
+            const leaseKey = `${slug}#${candidate.issue.number}`
+            const leased = yield* cache
+              .tryAcquireClaimLease(leaseKey, leaseOwner, 60_000)
+              .pipe(Effect.catch(() => Effect.succeed(true)))
+            if (!leased) continue
+
+            const attempt = yield* claim(repo, candidate.issue.number, {
+              allowExternal: options.allowExternal
+            }).pipe(Effect.result)
+
+            if (Result.isSuccess(attempt)) {
+              if (attempt.success.alreadyClaimedByMe) {
+                // Already assigned on GitHub by another concurrent session sharing this account
+                continue
+              }
+              return { tree, frontier: [candidate], claimed: attempt.success }
+            }
+
+            yield* cache.releaseClaimLease(leaseKey, leaseOwner).pipe(Effect.catch(() => Effect.void))
+            const err = attempt.failure
+            if (
+              err._tag === "WayfinderConflictError" &&
+              (err.code === "ALREADY_CLAIMED" || err.code === "ALREADY_CLOSED" || err.code === "BLOCKED")
+            ) {
+              continue
+            }
+            return yield* Effect.fail(err)
+          }
+
+          return yield* new WayfinderConflictError({
+            code: "EMPTY_FRONTIER",
+            message: `All ${allFrontier.length} frontier ticket(s) on map #${mapNumber} were claimed concurrently by other agents.`,
+            hint: `Re-run \`bgh map view ${mapNumber} --fresh\` to check remaining unblocked tickets.`
           })
-          return { tree, frontier: [first], claimed }
         }
 
         return { tree, frontier: selected }
