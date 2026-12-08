@@ -568,4 +568,79 @@ describe("CLI end-to-end: sync, issue list --all/--marker, auth, api graphql, re
     expect(blockedDryRun.exitCode).toBe(1)
     expect(blockedDryRun.stderr).toContain("ForkSafetyError")
   })
+
+  test("bgh auth login persists token to BGH_CONFIG_DIR/hosts.json, powers git-credential, and logout removes it", async () => {
+    const authCfgDir = path.join(tmpDir, "bgh-auth-store")
+    const emptyGhDir = path.join(tmpDir, "empty-gh-cfg-2")
+    fs.mkdirSync(emptyGhDir, { recursive: true })
+    const cleanEnv = {
+      BETTER_GH_TOKEN: undefined,
+      GH_TOKEN: undefined,
+      GITHUB_TOKEN: undefined,
+      GH_CONFIG_DIR: emptyGhDir,
+      BGH_CONFIG_DIR: authCfgDir
+    }
+
+    // 1. Login via --with-token verifies via mock GraphQL and persists to hosts.json
+    const loginRes = await runCli(["auth", "login", "--with-token", "--format", "json"], {
+      stdin: "ghp_persisted_bgh_token_999\n",
+      env: cleanEnv
+    })
+    expect(loginRes.exitCode).toBe(0)
+    const loginJson = JSON.parse(loginRes.stdout)
+    expect(loginJson.authenticated).toBe(true)
+    expect(loginJson.login).toBe("clockblocker")
+    expect(loginJson.storedAt).toBe(path.join(authCfgDir, "hosts.json"))
+    expect(loginRes.stdout).not.toContain("ghp_persisted_bgh_token_999")
+
+    // 2. Subsequent auth token & auth status succeed with ZERO env tokens (source = bgh-hosts)
+    const tokRes = await runCli(["auth", "token"], { env: cleanEnv })
+    expect(tokRes.exitCode).toBe(0)
+    expect(tokRes.stdout).toBe("ghp_persisted_bgh_token_999\n")
+
+    const statusRes = await runCli(["auth", "status", "--format", "json"], { env: cleanEnv })
+    expect(statusRes.exitCode).toBe(0)
+    const statusJson = JSON.parse(statusRes.stdout)
+    expect(statusJson.source).toBe("bgh-hosts")
+    expect(statusJson.login).toBe("clockblocker")
+
+    // 3. git-credential get returns stored user + token for github.com, ignores other hosts
+    const credRes = await runCli(["auth", "git-credential", "get"], {
+      stdin: "protocol=https\nhost=github.com\n\n",
+      env: cleanEnv
+    })
+    expect(credRes.exitCode).toBe(0)
+    expect(credRes.stdout).toContain("username=clockblocker\n")
+    expect(credRes.stdout).toContain("password=ghp_persisted_bgh_token_999\n")
+
+    const otherHostRes = await runCli(["auth", "git-credential", "get"], {
+      stdin: "protocol=https\nhost=gitlab.com\n\n",
+      env: cleanEnv
+    })
+    expect(otherHostRes.exitCode).toBe(0)
+    expect(otherHostRes.stdout).toBe("")
+
+    const storeRes = await runCli(["auth", "git-credential", "store"], {
+      stdin: "protocol=https\nhost=github.com\n\n",
+      env: cleanEnv
+    })
+    expect(storeRes.exitCode).toBe(0)
+
+    // 4. setup-git --dry-run previews git credential helper configuration
+    const setupDry = await runCli(["auth", "setup-git", "--dry-run", "--format", "json"], {
+      env: cleanEnv
+    })
+    expect(setupDry.exitCode).toBe(0)
+    const setupJson = JSON.parse(setupDry.stdout)
+    expect(setupJson.dryRun).toBe(true)
+    expect(setupJson.entries.some((e: any) => e.url === "https://github.com")).toBe(true)
+
+    // 5. logout removes persisted token cleanly
+    const logoutRes = await runCli(["auth", "logout", "--format", "json"], { env: cleanEnv })
+    expect(logoutRes.exitCode).toBe(0)
+    expect(JSON.parse(logoutRes.stdout).loggedOut).toBe(true)
+
+    const afterLogout = await runCli(["auth", "token"], { env: cleanEnv })
+    expect(afterLogout.exitCode).toBe(1)
+  })
 })

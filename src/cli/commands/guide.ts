@@ -47,6 +47,7 @@ TTY output divergence, mid-body truncation, 20k-line diff 406s, 50-check caps, a
    - Configure scoped write allowlist via \`.bgh.json\` (git root) or \`~/.config/bgh/config.json\` (\`{ "allowedWriteRepos": ["owner/repo"] }\`)
 
 6. **Auth, raw GraphQL escape hatch, Search & SQLite read cache:**
+   - \`bgh auth login --with-token --setup-git\` (persists to \`~/.config/bgh/hosts.json\` & registers \`bgh auth git-credential\` for \`git push/pull\`), \`bgh auth logout\`, \`bgh auth setup-git\`
    - \`bgh auth token\` (raw token) & \`bgh auth status --format json\` (login, source, rate limit)
    - \`bgh api graphql -f query='query($n:Int!){...}' -F n=209 --stats\` (reuses AuthService + retry/backoff)
    - \`bgh search "moqx" -R owner/repo --type issue --state open --label perf\`
