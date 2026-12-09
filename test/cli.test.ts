@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { Schema } from "effect"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { buildSearchQuery } from "../src/cli/commands/search.ts"
+import { buildCliParseHint, levenshtein } from "../src/cli/hints.ts"
+import { ChartMapPlanSchema } from "../src/domain/wayfinder.ts"
 
 let server: ReturnType<typeof Bun.serve>
 let mockGraphqlUrl: string
@@ -355,10 +358,11 @@ afterAll(() => {
   fs.rmSync(tmpCacheDir, { recursive: true, force: true })
 })
 
-const runCli = async (args: ReadonlyArray<string>) => {
+const runCli = async (args: ReadonlyArray<string>, stdin?: string) => {
   const proc = Bun.spawn(["bun", "run", "src/bin.ts", ...args], {
     stdout: "pipe",
     stderr: "pipe",
+    stdin: stdin !== undefined ? new TextEncoder().encode(stdin) : undefined,
     env: {
       ...process.env,
       BETTER_GH_TOKEN: "test-token",
@@ -636,5 +640,107 @@ describe("CLI end-to-end (bgh v0.4.0)", () => {
     expect(fleet.stdout).toContain("fatal error: 'avro.h' file not found")
     expect(fleet.stdout).toContain("Cancelled-Only Rollup False Alarms (1)")
     expect(fleet.stdout).toContain("#302")
+  })
+
+  test("bgh map chart --help embeds schema + minimal JSON example, and --example emits a valid template that dry-runs cleanly", async () => {
+    const help = await runCli(["map", "chart", "--help"])
+    expect(help.exitCode).toBe(0)
+    expect(help.stdout).toContain("Plan JSON schema")
+    expect(help.stdout).toContain("notes?: string")
+    expect(help.stdout).toContain('"destination"')
+    expect(help.stdout).toContain('"tickets"')
+    expect(help.stdout).toContain('"blockedBy"')
+    expect(help.stdout).toContain("--example")
+
+    const ex = await runCli(["map", "chart", "--example"])
+    expect(ex.exitCode).toBe(0)
+    const parsed = Schema.decodeUnknownSync(ChartMapPlanSchema)(JSON.parse(ex.stdout))
+    expect(parsed.tickets.length).toBeGreaterThanOrEqual(2)
+
+    // Piping --example directly into `bgh map chart --from -` works out of the box (dry-run preview)!
+    const dryRun = await runCli(["map", "chart", "--from", "-", "-R", "clockblocker/reflect-cpp"], ex.stdout)
+    expect(dryRun.exitCode).toBe(0)
+    expect(dryRun.stdout).toContain("DRY-RUN")
+
+    // Missing both --from and --example gives a crisp hint pointing at --example
+    const missing = await runCli(["map", "chart"])
+    expect(missing.exitCode).toBe(1)
+    expect(missing.stderr).toContain("bgh map chart --example")
+  })
+
+  test("unknown-subcommand hints point --help at parent command and give gh-transition + Levenshtein suggestions", async () => {
+    // Pure unit checks for hint builder & Levenshtein
+    expect(levenshtein("edti", "edit")).toBe(2)
+    expect(
+      buildCliParseHint({
+        commandPath: ["bgh", "issue"],
+        unknownSubcommand: "view",
+        validSubcommands: [{ name: "list" }, { name: "edit" }]
+      })
+    ).toBe("Did you mean `bgh get <number>`? Run `bgh issue --help` to inspect valid subcommands and usage.")
+    expect(
+      buildCliParseHint({
+        commandPath: ["bgh", "map"],
+        unknownSubcommand: "show",
+        validSubcommands: [{ name: "view" }, { name: "list" }]
+      })
+    ).toBe("Did you mean `bgh map view <number>`? Run `bgh map --help` to inspect valid subcommands and usage.")
+    expect(
+      buildCliParseHint({
+        commandPath: ["bgh", "issue"],
+        unknownSubcommand: "edti",
+        validSubcommands: [{ name: "list" }, { name: "edit" }, { name: "close" }]
+      })
+    ).toBe("Did you mean `bgh issue edit`? Run `bgh issue --help` to inspect valid subcommands and usage.")
+    expect(
+      buildCliParseHint({
+        commandPath: ["bgh", "issue"],
+        unknownSubcommand: "zzz",
+        validSubcommands: [{ name: "list" }, { name: "edit" }]
+      })
+    ).toBe("Run `bgh issue --help` to inspect valid subcommands (list, edit).")
+
+    // CLI end-to-end checks
+    const issueView = await runCli(["issue", "view", "1"])
+    expect(issueView.exitCode).toBe(1)
+    expect(issueView.stderr).toContain("Did you mean `bgh get <number>`?")
+    expect(issueView.stderr).toContain("Run `bgh issue --help`")
+    expect(issueView.stderr).not.toContain("bgh issue view --help")
+
+    const mapShow = await runCli(["map", "show", "1"])
+    expect(mapShow.exitCode).toBe(1)
+    expect(mapShow.stderr).toContain("Did you mean `bgh map view <number>`?")
+    expect(mapShow.stderr).toContain("Run `bgh map --help`")
+    expect(mapShow.stderr).not.toContain("bgh map show --help")
+
+    const typo = await runCli(["issue", "edti", "1"])
+    expect(typo.exitCode).toBe(1)
+    expect(typo.stderr).toContain("Did you mean `bgh issue edit`?")
+    expect(typo.stderr).toContain("Run `bgh issue --help`")
+    expect(typo.stderr).not.toContain("bgh issue edti --help")
+  })
+
+  test("bgh issue comments index output hints --detail full and bgh guide highlights --detail full", async () => {
+    const idx = await runCli(["issue", "comments", "209", "-R", "clockblocker/reflect-cpp"])
+    expect(idx.exitCode).toBe(0)
+    expect(idx.stdout).toContain("showing index; pass `--detail full` for full comment bodies")
+
+    const full = await runCli([
+      "issue",
+      "comments",
+      "209",
+      "-R",
+      "clockblocker/reflect-cpp",
+      "--detail",
+      "full"
+    ])
+    expect(full.exitCode).toBe(0)
+    expect(full.stdout).toContain("Some description text.")
+    expect(full.stdout).toContain("Rank 1: #211 Score 95")
+
+    const guide = await runCli(["guide"])
+    expect(guide.exitCode).toBe(0)
+    expect(guide.stdout).toContain("bgh issue comments 209 -R owner/repo --detail full")
+    expect(guide.stdout).toContain("`index` is the compact default")
   })
 })

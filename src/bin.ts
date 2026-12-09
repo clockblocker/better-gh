@@ -3,6 +3,7 @@ import { BunHttpClient, BunRuntime, BunServices } from "@effect/platform-bun"
 import { Cause, Effect, Layer } from "effect"
 import { CliError, CliOutput, Command } from "effect/cli"
 import { rootCommand } from "./cli/root.ts"
+import { buildCliParseHint, type SubcommandDescriptor } from "./cli/hints.ts"
 import { formatAgentError, type BetterGhError } from "./errors.ts"
 import { AuthLive } from "./services/Auth.ts"
 import { CacheNoopLive, makeSqliteCacheLayer } from "./services/CacheStore.ts"
@@ -133,17 +134,34 @@ const wantsJsonError = process.argv.some(
       (process.argv[idx + 1] === "json" || process.argv[idx + 1] === "jsonl"))
 )
 
-const inferHelpHint = (): string => {
-  const words: Array<string> = []
-  for (const arg of process.argv.slice(2)) {
-    if (arg.startsWith("-")) break
-    if (/^\d+$/.test(arg) || arg.includes("/") || arg.includes("#")) break
-    words.push(arg)
-    if (words.length >= 2) break
+const extractSubcommands = (
+  helpDoc: { readonly subcommands?: ReadonlyArray<{ readonly commands: ReadonlyArray<SubcommandDescriptor> }> }
+): ReadonlyArray<SubcommandDescriptor> =>
+  (helpDoc.subcommands ?? []).flatMap((group) => group.commands)
+
+const hintFromCliErrors = (
+  commandPath: ReadonlyArray<string>,
+  errors: ReadonlyArray<unknown>,
+  validSubcommands?: ReadonlyArray<SubcommandDescriptor>
+): string => {
+  const unknownErr = errors.find(
+    (e): e is {
+      readonly _tag: "UnknownSubcommand"
+      readonly subcommand: string
+      readonly parent?: ReadonlyArray<string>
+      readonly suggestions?: ReadonlyArray<string>
+    } => typeof e === "object" && e !== null && (e as { _tag?: unknown })._tag === "UnknownSubcommand"
+  )
+  if (unknownErr) {
+    return buildCliParseHint({
+      commandPath:
+        unknownErr.parent && unknownErr.parent.length > 0 ? unknownErr.parent : commandPath,
+      unknownSubcommand: unknownErr.subcommand,
+      validSubcommands,
+      cliSuggestions: unknownErr.suggestions
+    })
   }
-  return words.length > 0
-    ? `Run \`bgh ${words.join(" ")} --help\` to inspect valid flags and usage.`
-    : "Run `bgh --help` or `bgh guide` for commands and usage."
+  return buildCliParseHint({ commandPath, validSubcommands })
 }
 
 // Concise, agent-friendly CLI formatting:
@@ -164,7 +182,11 @@ const AgentCliPresenter = CliOutput.layerPresenter({
         const msgs = event.errors.map((e) => (e as any).message ?? String(e))
         const firstTag = (event.errors[0] as any)?._tag ?? "InvalidInvocation"
         const usage = event.helpDoc.usage
-        const hint = inferHelpHint()
+        const hint = hintFromCliErrors(
+          event.commandPath,
+          event.errors,
+          extractSubcommands(event.helpDoc)
+        )
         if (wantsJsonError) {
           process.stderr.write(
             `${JSON.stringify(
@@ -231,7 +253,7 @@ const program = Command.run(rootCommand, {
     if (CliError.isCliError(failure)) {
       if (failure._tag !== "ShowHelp") {
         const msg = (failure as any).message ?? String(failure)
-        const hint = inferHelpHint()
+        const hint = hintFromCliErrors(["bgh"], [failure])
         if (wantsJsonError) {
           process.stderr.write(
             `${JSON.stringify({ error: `CliParseError:${failure._tag}`, message: msg, hint }, null, 2)}\n`

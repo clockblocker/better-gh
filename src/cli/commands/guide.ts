@@ -1,5 +1,6 @@
 import { Effect } from "effect"
 import { Command, Flag } from "effect/cli"
+import { CHART_PLAN_EXAMPLE_JSON } from "../../domain/wayfinder.ts"
 import { CacheStore } from "../../services/CacheStore.ts"
 import { emitOutput, readSharedConfig } from "../shared.ts"
 
@@ -19,8 +20,9 @@ TTY output divergence, mid-body truncation, 20k-line diff 406s, 50-check caps, a
    \`bgh get clockblocker/refl-cpp-workbench#33,36,61 clockblocker/reflect-cpp#209,274 --detail index\`
    \`bgh get 275..286 -R owner/repo --section "Question,Verified Locations" --max-chars 8000 --page 1\`
 
-3. **Mega-PR & Issue comments (index, slice by marker/index/section, grep, page):**
-   \`bgh comments 209 -R owner/repo\`  # index with IDs, sizes, markers, headings
+3. **Mega-PR & Issue comments (\`index\` is the compact default; pass \`--detail full\` for full bodies):**
+   \`bgh issue comments 209 -R owner/repo\`                # compact index (IDs, sizes, markers, headings) — alias: \`bgh comments 209\`
+   \`bgh issue comments 209 -R owner/repo --detail full\`  # full comment bodies (add \`--max-chars 8000 --page 1\` to budget-page)
    \`bgh comments 209 --marker "<!-- for-agents -->" --section "Full Queue Index"\`
    \`bgh comments 209 --index 2 --grep "Score" --max-chars 8000 --page 1\`
 
@@ -38,7 +40,7 @@ TTY output divergence, mid-body truncation, 20k-line diff 406s, 50-check caps, a
    - \`bgh map claim 276\` / \`bgh map unclaim 276\`
    - \`bgh map resolve 276 --gist "..." --answer-file ans.md\` (add \`--append-out-of-scope "..."\` for deferred sub-items)
    - \`bgh map resolve-batch 275 --from wave.json\` (\`[{ ticket: number, gist: string, answer?: string, outOfScope?: boolean, appendOutOfScope?: string[], clearFog?: string[] }]\`)
-   - \`bgh map chart --from plan.json\` (dry-run preview), then \`--apply\`
+   - \`bgh map chart --example\` / \`bgh map chart --from plan.json\` (dry-run preview; see \`bgh map chart --help\` for JSON schema), then \`--apply\`
    - \`bgh issue list --all --marker "<!-- tracked-bench-consumer: sqlgen -->"\` (auto-paginates up to 500)
    - \`bgh issue edit 36 --remove-label needs-triage --add-label ready-for-agent --if-changed\`
    - \`bgh issue edit 36 --replace-between "<!-- start -->" "<!-- end -->" --body-file block.md\`
@@ -63,6 +65,7 @@ Use \`bgh\` (\`better-gh\`) for all Wayfinder map, issue-graph, and PR operation
 - **Load map (low-res index + live status)**: \`bgh map view <map-number>\` (add \`--depth 2\` for nested lane maps)
 - **Frontier query**: \`bgh map frontier <map-number>\` (open, unassigned, unblocked children in map order; add \`--next --claim\` to atomically claim)
 - **Zoom into tickets (batched, 1 API call)**: \`bgh get <n1>,<n2> --detail full\` (or \`--section "Question,Verified Locations"\`, or \`--max-chars 8000 --page 1\`; add \`--cache 60s\` for 12ms local follow-ups)
+- **Read issue/PR comments**: \`bgh issue comments <n>\` (compact index by default) or \`bgh issue comments <n> --detail full\` (full bodies; also supports \`--index N\`, \`--marker\`, \`--section\`, \`--grep\`)
 - **Claim / Unclaim**: \`bgh map claim <n>\` / \`bgh map unclaim <n>\`
 - **Resolve**: \`bgh map resolve <n> --gist "<one-liner>" --answer-file <path>\` (comment-before-close, auto-detects parent map, idempotent \`Decisions so far\` update — add \`--out-of-scope\`, \`--clear-fog "substring"\`, or \`--no-map-update\`)
 - **Batch resolve a parallel wave**: \`bgh map resolve-batch <map-number> --from decisions.json\`
@@ -71,34 +74,6 @@ Use \`bgh\` (\`better-gh\`) for all Wayfinder map, issue-graph, and PR operation
 - **Edit / Link / Reopen**: \`bgh issue edit <n> --add-label ... --remove-label ...\`, \`bgh issue link <child> --parent <map> --blocked-by <b1>,<b2>\`, \`bgh issue reopen <n>\`
 - **PRs & CI**: \`bgh pr create\`, \`bgh pr edit <n>\`, \`bgh pr files <n>\`, \`bgh pr commits <n>\`, \`bgh pr diff <n>\`, \`bgh pr checks <n> --failed-only --logs\`, \`bgh pr threads <n>\`
 `
-
-const CHART_PLAN_EXAMPLE = JSON.stringify(
-  {
-    title: "Map: Example Effort",
-    destination: "Clear architectural decision ready for implementation PRs.",
-    notes: "Target owner/repo. Follow wayfinder skill.",
-    notYetSpecified: ["Follow-up area still in fog"],
-    outOfScope: ["Items explicitly beyond this effort"],
-    tickets: [
-      {
-        key: "bench",
-        title: "Gather baseline compile-time numbers",
-        type: "research",
-        question: "What are the top 5 exclusive frontend hot spots?"
-      },
-      {
-        key: "design",
-        title: "Decide pack-free layout strategy",
-        type: "prototype",
-        question: "Given [@bench], which layout avoids O(N^2) symbol blowup?",
-        details: "### Related\n- Depends on @bench",
-        blockedBy: ["bench"]
-      }
-    ]
-  },
-  null,
-  2
-)
 
 export const guideCommand = Command.make(
   "guide",
@@ -116,7 +91,7 @@ export const guideCommand = Command.make(
     Effect.gen(function* () {
       const shared = yield* readSharedConfig
       if (config.chartSchema) {
-        yield* emitOutput(CHART_PLAN_EXAMPLE, shared)
+        yield* emitOutput(CHART_PLAN_EXAMPLE_JSON, shared)
         return
       }
       if (config.wayfinderDoc) {

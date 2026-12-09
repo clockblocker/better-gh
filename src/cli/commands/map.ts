@@ -2,7 +2,12 @@ import { Effect, Option, Schema } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import * as fs from "node:fs"
 import { parseSingleRef } from "../../domain/ref.ts"
-import { ChartMapPlanSchema, type WayfinderTicketType } from "../../domain/wayfinder.ts"
+import {
+  CHART_PLAN_EXAMPLE_JSON,
+  ChartMapPlanSchema,
+  MINIMAL_CHART_PLAN_EXAMPLE_JSON,
+  type WayfinderTicketType
+} from "../../domain/wayfinder.ts"
 import { RefParseError, WayfinderConflictError } from "../../errors.ts"
 import {
   renderAuditReport,
@@ -491,11 +496,30 @@ const mapResolveBatchCommand = Command.make(
   )
 )
 
+const MAP_CHART_HELP_DESCRIPTION = [
+  "Declaratively chart a Wayfinder map + child tickets + @key cross-refs + blockedBy DAG (dry-run unless --apply).",
+  "",
+  "Plan JSON schema (top-level keys; pass via `--from plan.json` or `--from -`, or print a template with `--example`):",
+  '  title: string (required)',
+  '  destination: string (required)',
+  '  notes?: string (single markdown string, NOT an array)',
+  '  notYetSpecified?: string[] | outOfScope?: string[] | existingMapNumber?: number',
+  '  tickets: [{ key: string, title: string, type: "research"|"prototype"|"grilling"|"task", question: string, details?: string, blockedBy?: string[] }]',
+  "",
+  "Minimal JSON example:",
+  MINIMAL_CHART_PLAN_EXAMPLE_JSON
+].join("\n")
+
 const mapChartCommand = Command.make(
   "chart",
   {
     from: Flag.String("from").pipe(
+      Flag.optional,
       Flag.withDescription("Path to declarative JSON chart plan file, or '-' to read stdin.")
+    ),
+    example: Flag.Boolean("example").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Print a ready-to-edit JSON chart plan template to stdout and exit.")
     ),
     apply: Flag.Boolean("apply").pipe(
       Flag.withDefault(false),
@@ -507,16 +531,30 @@ const mapChartCommand = Command.make(
   (config) =>
     Effect.gen(function* () {
       const shared = yield* readSharedConfig
+      if (config.example) {
+        yield* emitOutput(CHART_PLAN_EXAMPLE_JSON, shared)
+        return
+      }
+
+      const fromPath = Option.getOrUndefined(config.from)
+      if (!fromPath) {
+        return yield* new RefParseError({
+          input: "--from",
+          message: "Missing required flag --from <plan.json|->.",
+          hint: "Pass `--from plan.json` (or `--from -` for stdin), or run `bgh map chart --example` to print a starter JSON template."
+        })
+      }
+
       const resolver = yield* RepoResolver
       const wf = yield* WayfinderService
 
       const rawText = yield* Effect.tryPromise({
         try: async () =>
-          config.from === "-" ? await Bun.stdin.text() : fs.readFileSync(config.from, "utf8"),
+          fromPath === "-" ? await Bun.stdin.text() : fs.readFileSync(fromPath, "utf8"),
         catch: (err) =>
           new RefParseError({
-            input: config.from,
-            message: `Failed reading chart plan "${config.from}": ${String(err)}`,
+            input: fromPath,
+            message: `Failed reading chart plan "${fromPath}": ${String(err)}`,
             hint: "Pass a readable JSON file path or '-' to pipe JSON on stdin."
           })
       })
@@ -527,7 +565,7 @@ const mapChartCommand = Command.make(
           new WayfinderConflictError({
             code: "INVALID_PLAN",
             message: `Chart plan is not valid JSON: ${String(err)}`,
-            hint: "See `bgh guide --chart-schema` for the declarative plan schema."
+            hint: "Run `bgh map chart --example` (or `bgh map chart --help`) for a valid JSON plan template."
           })
       })
 
@@ -537,7 +575,7 @@ const mapChartCommand = Command.make(
             new WayfinderConflictError({
               code: "INVALID_PLAN",
               message: `Chart plan failed schema validation: ${String(err)}`,
-              hint: "Required fields: title, destination, tickets[{ key, title, type, question, details?, blockedBy? }]."
+              hint: "Required top-level fields: title (string), destination (string), notes? (string), tickets[{ key, title, type, question, details?, blockedBy? }]. Run `bgh map chart --example` for a starter template."
             })
         )
       )
@@ -550,9 +588,10 @@ const mapChartCommand = Command.make(
       yield* emitOutput(renderChartResult(res, shared.format), shared)
     })
 ).pipe(
-  Command.withDescription(
+  Command.withShortDescription(
     "Declaratively chart a Wayfinder map + child tickets + @key cross-refs + blockedBy DAG (dry-run unless --apply)."
-  )
+  ),
+  Command.withDescription(MAP_CHART_HELP_DESCRIPTION)
 )
 
 export const mapCommand = Command.make("map").pipe(

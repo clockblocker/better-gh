@@ -470,6 +470,62 @@ export const ChartMapPlanSchema = Schema.Struct({
 export type ChartTicketPlan = typeof ChartTicketPlanSchema.Type
 export type ChartMapPlan = typeof ChartMapPlanSchema.Type
 
+export const MINIMAL_CHART_PLAN_EXAMPLE_OBJ: ChartMapPlan = {
+  title: "Map: Example Effort",
+  destination: "Clear decision ready for implementation PRs.",
+  notes: "Optional context string (not an array).",
+  notYetSpecified: ["Follow-up area still in fog"],
+  outOfScope: ["Items explicitly out of scope"],
+  tickets: [
+    {
+      key: "t1",
+      title: "Gather baseline measurements",
+      type: "research",
+      question: "What are the top hot spots?"
+    },
+    {
+      key: "t2",
+      title: "Pick layout strategy",
+      type: "prototype",
+      question: "Given [@t1], which layout scales best?",
+      details: "Optional markdown body section.",
+      blockedBy: ["t1"]
+    }
+  ]
+}
+
+export const MINIMAL_CHART_PLAN_EXAMPLE_JSON: string = JSON.stringify(
+  MINIMAL_CHART_PLAN_EXAMPLE_OBJ,
+  null,
+  2
+)
+
+export const CHART_PLAN_EXAMPLE_OBJ: ChartMapPlan = {
+  title: "Map: Example Effort",
+  destination: "Clear architectural decision ready for implementation PRs.",
+  notes: "Target owner/repo. Follow wayfinder skill.",
+  notYetSpecified: ["Follow-up area still in fog"],
+  outOfScope: ["Items explicitly beyond this effort"],
+  tickets: [
+    {
+      key: "bench",
+      title: "Gather baseline compile-time numbers",
+      type: "research",
+      question: "What are the top 5 exclusive frontend hot spots?"
+    },
+    {
+      key: "design",
+      title: "Decide pack-free layout strategy",
+      type: "prototype",
+      question: "Given [@bench], which layout avoids O(N^2) symbol blowup?",
+      details: "### Related\n- Depends on @bench",
+      blockedBy: ["bench"]
+    }
+  ]
+}
+
+export const CHART_PLAN_EXAMPLE_JSON: string = JSON.stringify(CHART_PLAN_EXAMPLE_OBJ, null, 2)
+
 /**
  * Validates a declarative ChartMapPlan BEFORE sending any write requests to GitHub:
  * - Unique symbolic keys

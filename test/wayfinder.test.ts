@@ -1,12 +1,15 @@
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import type { NormalizedIssue } from "../src/domain/issue.ts"
 import {
   auditMap,
   buildWayfinderMapTree,
+  CHART_PLAN_EXAMPLE_JSON,
+  ChartMapPlanSchema,
   computeFrontier,
   detectDependencyCycles,
   interpolateTicketRefs,
+  MINIMAL_CHART_PLAN_EXAMPLE_JSON,
   validateChartPlan,
   type ChartMapPlan
 } from "../src/domain/wayfinder.ts"
@@ -168,5 +171,15 @@ describe("wayfinder domain", () => {
     expect(interpolateTicketRefs("Given [@bench], fix @bench and #42?", resolved)).toBe(
       "Given [Baseline](https://github.com/o/r/issues/301), fix #301 and #42?"
     )
+  })
+
+  test("MINIMAL_CHART_PLAN_EXAMPLE_JSON and CHART_PLAN_EXAMPLE_JSON validate cleanly against ChartMapPlanSchema and validateChartPlan", async () => {
+    for (const jsonStr of [MINIMAL_CHART_PLAN_EXAMPLE_JSON, CHART_PLAN_EXAMPLE_JSON]) {
+      const parsed = JSON.parse(jsonStr) as unknown
+      const decoded = Schema.decodeUnknownSync(ChartMapPlanSchema)(parsed)
+      const validated = await Effect.runPromise(validateChartPlan(decoded))
+      expect(validated.tickets.length).toBeGreaterThanOrEqual(2)
+      expect(typeof validated.notes).toBe("string")
+    }
   })
 })

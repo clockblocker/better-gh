@@ -213,7 +213,7 @@ export const commentsCommand = Command.make(
           return `- [${c.index}] id=\`${c.id}\` | @${c.author} (${datePart}) | ${formatSize(c.chars)} (${c.lines}L)${markerPart}${headingPart}`
         })
         yield* emitOutput(
-          `${header}\n\n${rows.join("\n")}\n\n_Tip: zoom with \`--index N\`, \`--marker "<!-- tag -->"\`, \`--section "Heading"\`, \`--grep "term"\`, or \`--max-chars 8000 --page 1\`._`,
+          `${header}\n\n${rows.join("\n")}\n\n_(showing index; pass \`--detail full\` for full comment bodies, or zoom with \`--index N\`, \`--marker "<!-- tag -->"\`, \`--section "Heading"\`, \`--grep "term"\`, or \`--max-chars 8000 --page 1\`)_`,
           shared
         )
         return
