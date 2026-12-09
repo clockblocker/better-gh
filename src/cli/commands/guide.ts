@@ -16,13 +16,16 @@ TTY output divergence, mid-body truncation, 20k-line diff 406s, 50-check caps, a
    \`bgh map frontier 275 -R owner/repo --next --claim\`
    \`bgh map audit 275\` / \`bgh map graph 275 --graph-format mermaid\`
 
-2. **Batch-fetch ranges, lists, sticky \`owner/repo#a,b\`, or URLs in 1 call:**
+2. **Batch-fetch ranges, lists, sticky \`owner/repo#a,b\`, or URLs in 1 call (with optional \`--json f1,f2\` projection):**
    \`bgh get clockblocker/refl-cpp-workbench#33,36,61 clockblocker/reflect-cpp#209,274 --detail index\`
    \`bgh get 275..286 -R owner/repo --section "Question,Verified Locations" --max-chars 8000 --page 1\`
+   \`bgh pr view 209 -R owner/repo --json number,title,headRefOid,baseRefName,updatedAt\`
+   \`bgh issue view 34 -R owner/repo --comments --json comments\`
 
-3. **Mega-PR & Issue comments (\`index\` is the compact default; pass \`--detail full\` for full bodies):**
-   \`bgh issue comments 209 -R owner/repo\`                # compact index (IDs, sizes, markers, headings) — alias: \`bgh comments 209\`
-   \`bgh issue comments 209 -R owner/repo --detail full\`  # full comment bodies (add \`--max-chars 8000 --page 1\` to budget-page)
+3. **Mega-PR & Issue comments (\`index\` is the compact default; pass \`--detail full\` or \`--last N --preview-chars N\` for bodies — no python pipe needed!):**
+   \`bgh issue comments 209 -R owner/repo\`                              # compact index (IDs, sizes, markers, headings) — alias: \`bgh comments 209\`
+   \`bgh issue comments 209 -R owner/repo --detail full\`                # full comment bodies (add \`--max-chars 8000 --page 1\` to budget-page)
+   \`bgh issue comments 34 -R owner/repo --last 3 --preview-chars 600\`  # last 3 comments clipped to 600 chars (also \`--tail\`, \`--head\`, \`--reverse\`)
    \`bgh comments 209 --marker "<!-- for-agents -->" --section "Full Queue Index"\`
    \`bgh comments 209 --index 2 --grep "Score" --max-chars 8000 --page 1\`
 

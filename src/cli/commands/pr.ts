@@ -60,9 +60,13 @@ const prViewCommand = Command.make(
 
       const parsed = yield* parseSingleRef(config.ref)
       const [resolved] = yield* resolver.resolveRefs([parsed], shared.repo)
+      const commentsMode: CommentsMode =
+        config.comments === "none" && shared.jsonFields?.includes("comments")
+          ? "all"
+          : config.comments
       const [item] = yield* gh.batchGetItems([resolved!], {
         includeBodies: true,
-        comments: config.comments,
+        comments: commentsMode,
         cacheTtlSeconds: shared.cacheTtlSeconds
       })
       if (!item || item.kind === "not_found") {
@@ -70,6 +74,10 @@ const prViewCommand = Command.make(
           resource: `${formatRepo(resolved!.repo)}#${resolved!.number}`,
           hint: "Verify the PR number exists."
         })
+      }
+      if (shared.jsonMode) {
+        yield* emitOutput(JSON.stringify(item, null, 2), shared)
+        return
       }
       const sections = parseCommaList(config.section)
       const stats = yield* gh.getTelemetry
@@ -80,8 +88,8 @@ const prViewCommand = Command.make(
         shallowSections: config.shallow,
         maxChars: shared.maxChars,
         page: shared.page,
-        includeComments: config.comments !== "none",
-        commentsMode: config.comments,
+        includeComments: commentsMode !== "none",
+        commentsMode,
         stats,
         showStats: shared.stats
       })

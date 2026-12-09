@@ -22,9 +22,8 @@ export interface CliParseHintInput {
  */
 const TRANSITION_SUGGESTIONS: Readonly<Record<string, string>> = {
   // gh issue -> bgh
-  "bgh issue:view": "Did you mean `bgh get <number>`?",
-  "bgh issue:show": "Did you mean `bgh get <number>`?",
-  "bgh issue:get": "Did you mean `bgh get <number>`?",
+  "bgh issue:show": "Did you mean `bgh issue view <number>` (or `bgh get <number>`)?",
+  "bgh issue:get": "Did you mean `bgh issue view <number>` (or `bgh get <number>`)?",
   "bgh issue:status": "Did you mean `bgh issue list`?",
 
   // bgh map intuitive aliases

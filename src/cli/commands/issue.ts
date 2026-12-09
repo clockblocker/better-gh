@@ -8,7 +8,7 @@ import { formatRepo, parseRefSpecs, parseSingleRef } from "../../domain/ref.ts"
 import { WAYFINDER_LABELS } from "../../domain/wayfinder.ts"
 import { GitHubNotFoundError, RefParseError } from "../../errors.ts"
 import { renderBatchItems, type DetailLevel } from "../../format/render.ts"
-import { GitHubClient } from "../../services/GitHubClient.ts"
+import { GitHubClient, type CommentsMode } from "../../services/GitHubClient.ts"
 import { RepoResolver } from "../../services/RepoResolver.ts"
 import {
   detailFlag,
@@ -18,6 +18,78 @@ import {
   readTextInput
 } from "../shared.ts"
 import { commentsCommand } from "./comments.ts"
+
+const issueViewCommand = Command.make(
+  "view",
+  {
+    ref: Argument.String("issue-ref").pipe(
+      Argument.withDescription("Issue number, owner/repo#number, or GitHub issue URL.")
+    ),
+    detail: detailFlag("full"),
+    section: Flag.String("section").pipe(
+      Flag.withAlias("s"),
+      Flag.optional,
+      Flag.withDescription("Extract specific markdown heading sections from issue body.")
+    ),
+    shallow: Flag.Boolean("shallow").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("When used with --section, emit only direct heading content.")
+    ),
+    comments: Flag.Literals("comments", ["none", "latest", "all"]).pipe(
+      Flag.withDefault("none" as CommentsMode),
+      Flag.withDescription(
+        "Comments to include: none (default, shows count), latest (last 5), or all (bare `--comments` implies all)."
+      )
+    )
+  },
+  (config) =>
+    Effect.gen(function* () {
+      const shared = yield* readSharedConfig
+      const resolver = yield* RepoResolver
+      const gh = yield* GitHubClient
+
+      const parsed = yield* parseSingleRef(config.ref)
+      const [resolved] = yield* resolver.resolveRefs([parsed], shared.repo)
+      const commentsMode: CommentsMode =
+        config.comments === "none" && shared.jsonFields?.includes("comments")
+          ? "all"
+          : config.comments
+      const [item] = yield* gh.batchGetItems([resolved!], {
+        includeBodies: true,
+        comments: commentsMode,
+        cacheTtlSeconds: shared.cacheTtlSeconds
+      })
+      if (!item || item.kind === "not_found") {
+        return yield* new GitHubNotFoundError({
+          resource: `${formatRepo(resolved!.repo)}#${resolved!.number}`,
+          hint: "Verify the issue number exists."
+        })
+      }
+      if (shared.jsonMode) {
+        yield* emitOutput(JSON.stringify(item, null, 2), shared)
+        return
+      }
+      const sections = parseCommaList(config.section)
+      const stats = yield* gh.getTelemetry
+      const rendered = renderBatchItems([item], {
+        format: shared.format,
+        detail: config.detail as DetailLevel,
+        sections: sections.length > 0 ? sections : undefined,
+        shallowSections: config.shallow,
+        maxChars: shared.maxChars,
+        page: shared.page,
+        includeComments: commentsMode !== "none",
+        commentsMode,
+        stats,
+        showStats: shared.stats
+      })
+      yield* emitOutput(rendered, shared)
+    })
+).pipe(
+  Command.withDescription(
+    "View a single issue with native parent/blocker/sub-issue metadata, optional --comments, --section, and --json <fields>."
+  )
+)
 
 const issueListCommand = Command.make(
   "list",
@@ -1067,9 +1139,10 @@ const issueLinkCommand = Command.make(
 
 export const issueCommand = Command.make("issue").pipe(
   Command.withDescription(
-    "Agent-first issue operations (list, create, edit, comment, comments, comment-edit, close, reopen, link)."
+    "Agent-first issue operations (view, list, create, edit, comment, comments, comment-edit, close, reopen, link)."
   ),
   Command.withSubcommands([
+    issueViewCommand,
     issueListCommand,
     issueCreateCommand,
     issueEditCommand,

@@ -113,7 +113,24 @@ if (replaceBetweenCount === 1) {
   }
 }
 
-// 3. Rewrite leading-dash values for string-valued flags so effect/cli treats them as values.
+// 3. Rewrite bare `--comments` (gh boolean style) to `--comments=all` when not followed by none|latest|all,
+//    and bare `--json` (without a field list) to `--json=*`.
+const COMMENTS_MODES = new Set(["none", "latest", "all"])
+for (let i = 2; i < process.argv.length; i++) {
+  const cur = process.argv[i]!
+  const next = process.argv[i + 1]
+  if (cur === "--comments") {
+    if (next === undefined || !COMMENTS_MODES.has(next)) {
+      process.argv[i] = "--comments=all"
+    }
+  } else if (cur === "--json") {
+    if (next === undefined || next.startsWith("-")) {
+      process.argv[i] = "--json=*"
+    }
+  }
+}
+
+// 4. Rewrite leading-dash values for string-valued flags so effect/cli treats them as values.
 for (let i = 2; i < process.argv.length - 1; i++) {
   const cur = process.argv[i]!
   const next = process.argv[i + 1]!
@@ -128,6 +145,8 @@ const CacheLayer = makeSqliteCacheLayer().pipe(
 
 const wantsJsonError = process.argv.some(
   (a, idx) =>
+    a === "--json" ||
+    a.startsWith("--json=") ||
     a === "--format=json" ||
     a === "--format=jsonl" ||
     ((a === "--format" || a === "-f") &&

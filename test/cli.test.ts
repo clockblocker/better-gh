@@ -6,6 +6,7 @@ import * as path from "node:path"
 import { buildSearchQuery } from "../src/cli/commands/search.ts"
 import { buildCliParseHint, levenshtein } from "../src/cli/hints.ts"
 import { ChartMapPlanSchema } from "../src/domain/wayfinder.ts"
+import { projectJsonValue } from "../src/format/json-project.ts"
 
 let server: ReturnType<typeof Bun.serve>
 let mockGraphqlUrl: string
@@ -63,6 +64,118 @@ beforeAll(() => {
                 ]
               },
               rateLimit: { remaining: 4997, cost: 1, resetAt: "2026-12-08T00:00:00Z" }
+            }
+          })
+        }
+        if (query.includes("query BatchGetItems")) {
+          const r0: Record<string, unknown> = {}
+          const matches = [...query.matchAll(/(i\d+):\s*issueOrPullRequest\(number:\s*(\d+)\)/g)]
+          for (const m of matches) {
+            const alias = m[1]!
+            const num = Number(m[2]!)
+            if (num === 209) {
+              r0[alias] = {
+                __typename: "PullRequest",
+                id: "PR_209",
+                fullDatabaseId: "209000",
+                number: 209,
+                title: "Upstream PR Queue",
+                prState: "OPEN",
+                isDraft: false,
+                url: "https://github.com/clockblocker/reflect-cpp/pull/209",
+                author: { login: "clockblocker" },
+                body: "## Queue\nMega PR body",
+                labels: { nodes: [{ name: "queue" }] },
+                assignees: { nodes: [] },
+                headRefName: "upstream-queue",
+                baseRefName: "main",
+                mergeable: "MERGEABLE",
+                mergeStateStatus: "CLEAN",
+                reviewDecision: null,
+                additions: 100,
+                deletions: 20,
+                changedFiles: 5,
+                createdAt: "2026-11-30T20:00:00Z",
+                updatedAt: "2026-12-08T12:00:00Z",
+                mergedAt: null,
+                comments: { totalCount: 2, nodes: [] },
+                reviews: { totalCount: 0, nodes: [] },
+                reviewRequests: { totalCount: 0, nodes: [] },
+                reviewThreads: { totalCount: 0, nodes: [] },
+                closingIssuesReferences: { nodes: [] },
+                commits: {
+                  nodes: [
+                    {
+                      commit: {
+                        oid: "deadbeef1234567890",
+                        statusCheckRollup: null
+                      }
+                    }
+                  ]
+                }
+              }
+            } else if (num === 34) {
+              const includeComments = Boolean(body?.variables?.includeComments)
+              r0[alias] = {
+                __typename: "Issue",
+                id: "I_34",
+                databaseId: 3400,
+                number: 34,
+                title: "Rollup #34",
+                state: "OPEN",
+                stateReason: null,
+                url: "https://github.com/clockblocker/refl-cpp-workbench/issues/34",
+                author: { login: "clockblocker" },
+                body: "## Rollup\nStatus tracker",
+                labels: { nodes: [{ name: "bench" }] },
+                assignees: { nodes: [] },
+                createdAt: "2026-12-01T00:00:00Z",
+                updatedAt: "2026-12-08T10:00:00Z",
+                closedAt: null,
+                comments: {
+                  totalCount: 3,
+                  ...(includeComments
+                    ? {
+                        nodes: [
+                          {
+                            id: "IC_34_1",
+                            author: { login: "clockblocker" },
+                            body: "First comment body",
+                            createdAt: "2026-12-06T00:00:00Z",
+                            updatedAt: "2026-12-06T00:00:00Z",
+                            url: "https://github.com/clockblocker/refl-cpp-workbench/issues/34#issuecomment-1"
+                          },
+                          {
+                            id: "IC_34_2",
+                            author: { login: "clockblocker" },
+                            body: "Second comment body",
+                            createdAt: "2026-12-07T00:00:00Z",
+                            updatedAt: "2026-12-07T00:00:00Z",
+                            url: "https://github.com/clockblocker/refl-cpp-workbench/issues/34#issuecomment-2"
+                          },
+                          {
+                            id: "IC_34_3",
+                            author: { login: "clockblocker" },
+                            body: "Latest rollup receipt with numbers",
+                            createdAt: "2026-12-08T09:00:00Z",
+                            updatedAt: "2026-12-08T09:00:00Z",
+                            url: "https://github.com/clockblocker/refl-cpp-workbench/issues/34#issuecomment-3"
+                          }
+                        ]
+                      }
+                    : {})
+                },
+                parent: null,
+                subIssuesSummary: { total: 0, completed: 0, percentCompleted: 0 },
+                blockedBy: { nodes: [] },
+                blocking: { nodes: [] }
+              }
+            }
+          }
+          return Response.json({
+            data: {
+              r0,
+              rateLimit: { remaining: 4994, cost: 1, resetAt: "2026-12-08T00:00:00Z" }
             }
           })
         }
@@ -674,10 +787,12 @@ describe("CLI end-to-end (bgh v0.4.0)", () => {
     expect(
       buildCliParseHint({
         commandPath: ["bgh", "issue"],
-        unknownSubcommand: "view",
-        validSubcommands: [{ name: "list" }, { name: "edit" }]
+        unknownSubcommand: "show",
+        validSubcommands: [{ name: "view" }, { name: "list" }, { name: "edit" }]
       })
-    ).toBe("Did you mean `bgh get <number>`? Run `bgh issue --help` to inspect valid subcommands and usage.")
+    ).toBe(
+      "Did you mean `bgh issue view <number>` (or `bgh get <number>`)? Run `bgh issue --help` to inspect valid subcommands and usage."
+    )
     expect(
       buildCliParseHint({
         commandPath: ["bgh", "map"],
@@ -701,11 +816,11 @@ describe("CLI end-to-end (bgh v0.4.0)", () => {
     ).toBe("Run `bgh issue --help` to inspect valid subcommands (list, edit).")
 
     // CLI end-to-end checks
-    const issueView = await runCli(["issue", "view", "1"])
-    expect(issueView.exitCode).toBe(1)
-    expect(issueView.stderr).toContain("Did you mean `bgh get <number>`?")
-    expect(issueView.stderr).toContain("Run `bgh issue --help`")
-    expect(issueView.stderr).not.toContain("bgh issue view --help")
+    const issueShow = await runCli(["issue", "show", "1"])
+    expect(issueShow.exitCode).toBe(1)
+    expect(issueShow.stderr).toContain("Did you mean `bgh issue view <number>`")
+    expect(issueShow.stderr).toContain("Run `bgh issue --help`")
+    expect(issueShow.stderr).not.toContain("bgh issue show --help")
 
     const mapShow = await runCli(["map", "show", "1"])
     expect(mapShow.exitCode).toBe(1)
@@ -742,5 +857,124 @@ describe("CLI end-to-end (bgh v0.4.0)", () => {
     expect(guide.exitCode).toBe(0)
     expect(guide.stdout).toContain("bgh issue comments 209 -R owner/repo --detail full")
     expect(guide.stdout).toContain("`index` is the compact default")
+    expect(guide.stdout).toContain("--last 3 --preview-chars 600")
+  })
+
+  test("supports gh-style pr view --json <fields>, issue view --comments --json comments, and comments --last/--preview-chars without python pipes", async () => {
+    // Pure projection unit check (aliases + wrapped list envelopes)
+    expect(
+      projectJsonValue(
+        { number: 209, headOid: "abc", state: "CLOSED", checks: { state: "SUCCESS" } },
+        ["number", "headRefOid", "closed", "statusCheckRollup"]
+      )
+    ).toEqual({
+      number: 209,
+      headRefOid: "abc",
+      closed: true,
+      statusCheckRollup: { state: "SUCCESS" }
+    })
+    expect(
+      projectJsonValue({ totalCount: 1, items: [{ number: 301, title: "Fix A", headOid: "aaa" }] }, [
+        "number",
+        "headRefOid"
+      ])
+    ).toEqual([{ number: 301, headRefOid: "aaa" }])
+
+    // 1. Exact gh-style `bgh pr view 209 -R ... --json number,title,headRefOid,baseRefName,updatedAt`
+    const prJson = await runCli([
+      "pr",
+      "view",
+      "209",
+      "-R",
+      "clockblocker/reflect-cpp",
+      "--json",
+      "number,title,headRefOid,baseRefName,updatedAt"
+    ])
+    expect(prJson.exitCode).toBe(0)
+    expect(JSON.parse(prJson.stdout)).toEqual({
+      number: 209,
+      title: "Upstream PR Queue",
+      headRefOid: "deadbeef1234567890",
+      baseRefName: "main",
+      updatedAt: "2026-12-08T12:00:00Z"
+    })
+
+    // 2. Exact gh-style `bgh issue view 34 -R ... --comments --json comments` (single object `{ comments: [...] }`)
+    const issueJson = await runCli([
+      "issue",
+      "view",
+      "34",
+      "-R",
+      "clockblocker/refl-cpp-workbench",
+      "--comments",
+      "--json",
+      "comments"
+    ])
+    expect(issueJson.exitCode).toBe(0)
+    const issueData = JSON.parse(issueJson.stdout)
+    expect(Array.isArray(issueData.comments)).toBe(true)
+    expect(issueData.comments).toHaveLength(3)
+    expect(issueData.comments[2].body).toBe("Latest rollup receipt with numbers")
+
+    // 3. Even without --comments, `--json comments` auto-fetches comments
+    const autoComments = await runCli([
+      "issue",
+      "view",
+      "34",
+      "-R",
+      "clockblocker/refl-cpp-workbench",
+      "--json",
+      "comments"
+    ])
+    expect(autoComments.exitCode).toBe(0)
+    expect(JSON.parse(autoComments.stdout).comments).toHaveLength(3)
+
+    // 4. `bgh pr list --json number,headRefOid` projects wrapped list items cleanly
+    const prListJson = await runCli([
+      "pr",
+      "list",
+      "-R",
+      "clockblocker/reflect-cpp",
+      "--json",
+      "number,headRefOid"
+    ])
+    expect(prListJson.exitCode).toBe(0)
+    expect(JSON.parse(prListJson.stdout)).toEqual([
+      { number: 301, headRefOid: "aaa1111" },
+      { number: 302, headRefOid: "bbb2222" },
+      { number: 303, headRefOid: "ccc3333" }
+    ])
+
+    // 5. Native `bgh issue comments --last 1 --preview-chars 25` replaces python3 slice pipes!
+    const lastClipped = await runCli([
+      "issue",
+      "comments",
+      "209",
+      "-R",
+      "clockblocker/reflect-cpp",
+      "--last",
+      "1",
+      "--preview-chars",
+      "25"
+    ])
+    expect(lastClipped.exitCode).toBe(0)
+    expect(lastClipped.stdout).toContain("Comment [1]")
+    expect(lastClipped.stdout).not.toContain("Comment [0]")
+    expect(lastClipped.stdout).toContain("clipped")
+
+    // 6. `--reverse --head 1` also returns newest comment first
+    const revHead = await runCli([
+      "comments",
+      "209",
+      "-R",
+      "clockblocker/reflect-cpp",
+      "--reverse",
+      "--head",
+      "1"
+    ])
+    expect(revHead.exitCode).toBe(0)
+    expect(revHead.stdout).toContain("Comment [1]")
+    expect(revHead.stdout).toContain("Rank 1: #211 Score 95")
+    expect(revHead.stdout).not.toContain("Comment [0]")
   })
 })

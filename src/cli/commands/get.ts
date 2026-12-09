@@ -55,7 +55,10 @@ export const getCommand = Command.make(
       const defaultDetail: DetailLevel =
         sections.length > 0 ? "full" : resolvedRefs.length === 1 ? "full" : "summary"
       const detail = Option.getOrElse(config.detail, () => defaultDetail) as DetailLevel
-      const commentsMode: CommentsMode = config.comments
+      const commentsMode: CommentsMode =
+        config.comments === "none" && shared.jsonFields?.includes("comments")
+          ? "all"
+          : config.comments
 
       const items = yield* gh.batchGetItems(resolvedRefs, {
         includeBodies: detail !== "index" || shared.format !== "compact",

@@ -3,6 +3,7 @@ import { Command, Flag } from "effect/cli"
 import * as fs from "node:fs"
 import { parseTtlSeconds } from "../domain/ref.ts"
 import { RefParseError } from "../errors.ts"
+import { projectJsonText } from "../format/json-project.ts"
 import { renderStatsLine, type DetailLevel, type OutputFormat } from "../format/render.ts"
 import { GitHubClient } from "../services/GitHubClient.ts"
 
@@ -16,6 +17,12 @@ export const sharedFlags = {
     Flag.withAlias("f"),
     Flag.withDefault("compact" as OutputFormat),
     Flag.withDescription("Output format: compact (agent-first markdown), json, or jsonl.")
+  ),
+  json: Flag.String("json").pipe(
+    Flag.optional,
+    Flag.withDescription(
+      "Emit JSON output, optionally projected to comma-separated fields (gh-compatible, e.g. `--json number,title,headRefOid,updatedAt` or bare `--json`)."
+    )
   ),
   cache: Flag.String("cache").pipe(
     Flag.withDefault("0"),
@@ -55,6 +62,8 @@ export const rootBase = Command.make("bgh").pipe(
 export interface SharedConfig {
   readonly repo: string | undefined
   readonly format: OutputFormat
+  readonly jsonMode: boolean
+  readonly jsonFields: ReadonlyArray<string> | undefined
   readonly cacheTtlSeconds: number
   readonly maxChars: number
   readonly page: number
@@ -65,9 +74,20 @@ export interface SharedConfig {
 export const readSharedConfig = Effect.gen(function* () {
   const raw = yield* rootBase
   const ttl = raw.fresh ? 0 : yield* parseTtlSeconds(raw.cache)
+  const jsonOpt = Option.getOrUndefined(raw.json)
+  const jsonMode = jsonOpt !== undefined
+  const jsonFields =
+    jsonOpt !== undefined && jsonOpt.trim() !== "" && jsonOpt.trim() !== "*"
+      ? jsonOpt
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0)
+      : undefined
   return {
     repo: Option.getOrUndefined(raw.repo),
-    format: raw.format as OutputFormat,
+    format: jsonMode ? ("json" as OutputFormat) : (raw.format as OutputFormat),
+    jsonMode,
+    jsonFields,
     cacheTtlSeconds: ttl,
     maxChars: Math.max(0, raw.maxChars),
     page: Math.max(1, raw.page),
@@ -144,11 +164,15 @@ export const emitOutput = (
   Effect.gen(function* () {
     const gh = yield* GitHubClient
     const stats = yield* gh.getTelemetry
+    const finalContent =
+      shared.format === "json" && shared.jsonFields && shared.jsonFields.length > 0
+        ? projectJsonText(content, shared.jsonFields)
+        : content
     yield* Effect.sync(() => {
-      writeSafe(process.stdout, content.endsWith("\n") ? content : `${content}\n`)
+      writeSafe(process.stdout, finalContent.endsWith("\n") ? finalContent : `${finalContent}\n`)
       // ALWAYS write telemetry to stderr (even for json/jsonl!) so stdout schema never mutates.
       if (shared.stats) {
-        writeSafe(process.stderr, `${renderStatsLine(stats, content.length)}\n`)
+        writeSafe(process.stderr, `${renderStatsLine(stats, finalContent.length)}\n`)
       }
     })
   })

@@ -101,6 +101,28 @@ export const commentsCommand = Command.make(
       Flag.withAlias("C"),
       Flag.withDefault(2),
       Flag.withDescription("Context lines around each --grep match.")
+    ),
+    last: Flag.Int("last").pipe(
+      Flag.withDefault(0),
+      Flag.withDescription("Show only the last N matching comments (implies --detail full unless overridden).")
+    ),
+    tail: Flag.Int("tail").pipe(
+      Flag.withDefault(0),
+      Flag.withDescription("Alias for --last: show only the last N matching comments.")
+    ),
+    head: Flag.Int("head").pipe(
+      Flag.withDefault(0),
+      Flag.withDescription("Show only the first N matching comments (implies --detail full unless overridden).")
+    ),
+    reverse: Flag.Boolean("reverse").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Order comments newest-first instead of oldest-first.")
+    ),
+    previewChars: Flag.Int("preview-chars").pipe(
+      Flag.withDefault(0),
+      Flag.withDescription(
+        "Clip each rendered comment body to at most N characters (0 = unlimited; great with --last N)."
+      )
     )
   },
   (config) =>
@@ -134,23 +156,39 @@ export const commentsCommand = Command.make(
         })
       }
 
-      const selected = indexed.filter(({ idx, comment }) => {
+      let selected = indexed.filter(({ idx, comment }) => {
         if (idxOpt !== undefined && idx !== idxOpt) return false
         if (idOpt !== undefined && comment.id !== idOpt) return false
         if (markerOpt !== undefined && !comment.body.includes(markerOpt)) return false
         return true
       })
 
+      if (config.reverse) selected = [...selected].reverse()
+      const headCount = Math.max(0, config.head)
+      const tailCount = Math.max(0, config.last > 0 ? config.last : config.tail)
+      const previewChars = Math.max(0, config.previewChars)
+      if (headCount > 0) selected = selected.slice(0, headCount)
+      if (tailCount > 0) selected = selected.slice(-tailCount)
+
       const hasSelector =
         idxOpt !== undefined ||
         idOpt !== undefined ||
         markerOpt !== undefined ||
         sections.length > 0 ||
-        grepOpt !== undefined
+        grepOpt !== undefined ||
+        headCount > 0 ||
+        tailCount > 0 ||
+        previewChars > 0
 
       const detail: DetailLevel = Option.getOrElse(config.detail, () =>
         hasSelector ? "full" : "index"
       ) as DetailLevel
+
+      const clipPreview = (text: string): string => {
+        if (previewChars <= 0 || text.length <= previewChars) return text
+        const remaining = text.length - previewChars
+        return `${text.slice(0, previewChars).trimEnd()}…\n_(clipped ${remaining} chars; omit --preview-chars for full body)_`
+      }
 
       const enriched = selected.map(({ idx, comment }) => {
         const linesCount = comment.body.length === 0 ? 0 : comment.body.split(/\r?\n/).length
@@ -167,7 +205,14 @@ export const commentsCommand = Command.make(
           lines: linesCount,
           marker,
           headings,
-          ...(detail !== "index" ? { body: comment.body } : {})
+          ...(detail !== "index"
+            ? {
+                body:
+                  previewChars > 0 && comment.body.length > previewChars
+                    ? comment.body.slice(0, previewChars)
+                    : comment.body
+              }
+            : {})
         }
       })
 
@@ -213,7 +258,7 @@ export const commentsCommand = Command.make(
           return `- [${c.index}] id=\`${c.id}\` | @${c.author} (${datePart}) | ${formatSize(c.chars)} (${c.lines}L)${markerPart}${headingPart}`
         })
         yield* emitOutput(
-          `${header}\n\n${rows.join("\n")}\n\n_(showing index; pass \`--detail full\` for full comment bodies, or zoom with \`--index N\`, \`--marker "<!-- tag -->"\`, \`--section "Heading"\`, \`--grep "term"\`, or \`--max-chars 8000 --page 1\`)_`,
+          `${header}\n\n${rows.join("\n")}\n\n_(showing index; pass \`--detail full\` for full comment bodies, \`--last 3 --preview-chars 600\` for latest previews, or zoom with \`--index N\`, \`--marker "<!-- tag -->"\`, \`--section "Heading"\`, \`--grep "term"\`, or \`--max-chars 8000 --page 1\`)_`,
           shared
         )
         return
@@ -254,7 +299,7 @@ export const commentsCommand = Command.make(
           continue
         }
 
-        blocks.push(`${cHead}\n\n${bodySlice}`)
+        blocks.push(`${cHead}\n\n${clipPreview(bodySlice)}`)
       }
 
       const filteredHeader = `# Comments on ${kindLabel} #${data.number} — ${data.title}\nshowing: ${blocks.length} matched of ${data.totalCount} total`
